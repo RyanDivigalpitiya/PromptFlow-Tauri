@@ -605,7 +605,7 @@ export default function App() {
               ever remounts for them. Presenting (`.presenting`, Presentation Mode), the pane is laid over the
               whole body and the rest of it is hidden and inert, each still mounted in its own cell. */}
           <div
-            className={"app-body" + (focusLayout === "sidebar" ? " sidebar" : "") + (trackerShown ? " with-tracker" : "") + (presenting ? " presenting" : "")}
+            className={"app-body" + (focusLayout === "sidebar" ? " sidebar" : "") + (trackerShown ? " with-tracker" : "") + (trackerShown && trackerHeight === 0 ? " tracker-collapsed" : "") + (presenting ? " presenting" : "")}
             style={trackerShown ? ({ "--tracker-row": trackerRowSize(trackerHeight) } as React.CSSProperties) : undefined}
           >
             <FocusPane />

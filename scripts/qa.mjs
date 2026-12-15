@@ -21823,7 +21823,8 @@ const trackerPane = await (async () => {
     await step("top");
     await scrollOutline(dp, "mid");
     await step("mid");
-    for (const h of [96, 600, 338, 250]) {
+    // 64: the pane's smallest OPEN height since step 8.1 (the divider drags it shut below that; it was 96).
+    for (const h of [64, 600, 338, 250]) {
       await setRow(dp, h);
       await step(`pane ${h}`);
     }
@@ -21839,18 +21840,19 @@ const trackerPane = await (async () => {
       return r ? { top: Math.round(r.top), bottom: Math.round(r.bottom), vTop: Math.round(v.top), vBottom: Math.round(v.bottom), atEnd: Math.abs(sc.scrollTop + sc.clientHeight - sc.scrollHeight) <= 1 } : null;
     });
     l2.lastRow = lastRow;
-    await setRow(dp, 96);
-    await step("end, pane 96");
+    await setRow(dp, 64);
+    await step("end, pane 64");
     await setRow(dp, null);
     await scrollOutline(dp, "top");
     await step("top, default");
     log.l2 = l2;
     const okStep = (s, ix) => s.covered && near(s.outline, 856 - 1 - s.pane, 1) && s.rendered < 120 && (ix === 0 ? s.firstShown === 0 : true);
-    checks.push([`29 L2 (3.1): the outline's virtualizer keeps measuring under the pane — at every pane height (338, 96, 600, 338, 250, back to the default) and scroll place (top, middle, end) its rendered rows cover its visible box with no gap, the box is the body less the pane and the 1 px divider, it renders a window of rows (never all ${LONG_ROWS}), and scrolled to the end the last row shows whole inside it — ${l2.steps.map((s) => `${s.name}: pane ${s.pane}, outline ${s.outline} (client ${s.clientH}), rows ${s.firstShown}–${s.lastShown} of ${s.rendered} rendered${s.covered ? "" : ` GAP ${JSON.stringify(s.gap)} cursor ${s.cursor}/${s.hi}`}`).join("; ")}; last row ${JSON.stringify(lastRow)}`, l2.steps.every((s, i) => okStep(s, i)) && l2.steps[1].scrollTop > 2000 && lastRow !== null && lastRow.atEnd && lastRow.bottom <= lastRow.vBottom && lastRow.top >= lastRow.vTop && atEnd.c.lastShown >= LONG_ROWS]);
+    checks.push([`29 L2 (3.1): the outline's virtualizer keeps measuring under the pane — at every pane height (338, 64, 600, 338, 250, back to the default) and scroll place (top, middle, end) its rendered rows cover its visible box with no gap, the box is the body less the pane and the 1 px divider, it renders a window of rows (never all ${LONG_ROWS}), and scrolled to the end the last row shows whole inside it — ${l2.steps.map((s) => `${s.name}: pane ${s.pane}, outline ${s.outline} (client ${s.clientH}), rows ${s.firstShown}–${s.lastShown} of ${s.rendered} rendered${s.covered ? "" : ` GAP ${JSON.stringify(s.gap)} cursor ${s.cursor}/${s.hi}`}`).join("; ")}; last row ${JSON.stringify(lastRow)}`, l2.steps.every((s, i) => okStep(s, i)) && l2.steps[1].scrollTop > 2000 && lastRow !== null && lastRow.atEnd && lastRow.bottom <= lastRow.vBottom && lastRow.top >= lastRow.vTop && atEnd.c.lastShown >= LONG_ROWS]);
 
-    // L3: the default height is the mockup's fixed 338 px at any window, clamped — never under 96 px,
-    // never leaving the outline and its divider less than 216 px; the grid's clamp() and the script's
-    // paneHeightIn agree.
+    // L3: the default height is the mockup's fixed 338 px at any window, clamped — never under the 64 px open
+    // floor (96 until step 8.1, when the divider learned to drag the pane shut and the floor became the smallest
+    // OPEN height), never leaving the outline and its divider less than 216 px; the grid's clamp() and the
+    // script's paneHeightIn agree.
     const l3 = [];
     for (const height of [900, 1100, 640, 400, 300]) {
       await dp.setViewportSize({ width: 1440, height });
@@ -21862,8 +21864,8 @@ const trackerPane = await (async () => {
     await dp.setViewportSize({ width: 1440, height: 900 });
     await settle(dp);
     log.l3 = l3;
-    const WANT_L3 = { 900: 338, 1100: 338, 640: 338, 400: 356 - 216, 300: 96 };
-    checks.push([`29 L3 (3.1): the pane's default height is the mockup's 338 px at any window (both artboards draw 338; the Phase 3 review), clamped to at least 96 px and to the body less 216 px (the outline's floor and the divider), the 96 px floor winning in a window too short for both — ${l3.map((s) => `window ${s.height}: body ${s.body}, pane ${s.pane} (want ${Math.round(WANT_L3[s.height] * 100) / 100}, paneHeightIn ${Math.round(s.want * 100) / 100}), outline ${s.outline}`).join("; ")}; the rows cover the outline at each size`, l3.every((s) => near(s.pane, WANT_L3[s.height], 0.6) && near(s.pane, s.want, 0.6) && near(s.outline, s.body - s.pane - 1, 1) && s.covered && s.stacked)]);
+    const WANT_L3 = { 900: 338, 1100: 338, 640: 338, 400: 356 - 216, 300: 64 };
+    checks.push([`29 L3 (3.1): the pane's default height is the mockup's 338 px at any window (both artboards draw 338; the Phase 3 review), clamped to at least 64 px (its open floor since step 8.1; 96 before) and to the body less 216 px (the outline's floor and the divider), the 64 px floor winning in a window too short for both — ${l3.map((s) => `window ${s.height}: body ${s.body}, pane ${s.pane} (want ${Math.round(WANT_L3[s.height] * 100) / 100}, paneHeightIn ${Math.round(s.want * 100) / 100}), outline ${s.outline}`).join("; ")}; the rows cover the outline at each size`, l3.every((s) => near(s.pane, WANT_L3[s.height], 0.6) && near(s.pane, s.want, 0.6) && near(s.outline, s.body - s.pane - 1, 1) && s.covered && s.stacked)]);
 
     // L4: D17 — the pane's em base is 14 px × the text scale clamped to [1, 1.6], and its padding is
     // 18 / 14 em on all four sides (equal, computed).
@@ -21987,8 +21989,9 @@ const trackerPane = await (async () => {
     // L9 (the Phase 3 review): the desktop's top dock with a TALL strip — the pane yields to the strip and the
     // outline keeps its floor (215 px below the 1 px divider) inside the window, at every strip: 12 pins (the
     // strip at its cap) at 900 and at 700 px tall (where the strip's cap, with the pane drawn, also leaves the
-    // pane's floor and the outline's, 312 px), 4 pins at 900 (the pane yielding part of its 338), 2 pins (the pane
-    // at its full 338); the strip dragged by
+    // pane's floor and the outline's, 280 px — 312 until step 8.1 moved the pane's open floor from 96 to 64), 4 pins
+    // at 900 (the pane yielding part of its 338), 2 pins (the pane at its full 338); the pane dragged SHUT under 12
+    // pins at 700 (step 8.1: the strip keeps its cap, the outline takes the pane's row); the strip dragged by
     // its grip to its max at 900 and at 700 (the drag clamped to the same cap, so it commits what it draws);
     // and the divider dragged down as far as it goes (clamped in the column below the strip, committed as
     // drawn). Before the fix the outline was 0 px and below the window with 8 pins, and 168 px with 4.
@@ -22005,10 +22008,11 @@ const trackerPane = await (async () => {
         const c = await coverOf(pg);
         return { strip: l.focus.h, pane: l.pane?.h ?? null, outline: l.outline.h, body: l.body.h, view: ws.view, top: ws.top, want: l.pane ? await paneIn(pg, ws.view, l.body.h - l.focus.h) : null, stacked: !!l.pane && near(l.focus.y, l.body.y) && near(l.pane.y, l.focus.b) && near(l.split.y, l.pane.b) && near(l.outline.y, l.split.b) && near(l.outline.b, l.body.b) && l.body.b <= (await pg.evaluate(() => innerHeight)) + 0.5, rows: c.rendered, covered: c.covered };
       };
-      for (const [name, n, height] of [["tall900", 12, 900], ["tall700", 12, 700], ["four900", 4, 900], ["two900", 2, 900]]) {
-        const pg = await topDock(n, height);
+      for (const [name, n, height, tracker] of [["tall900", 12, 900], ["tall700", 12, 700], ["four900", 4, 900], ["two900", 2, 900], ["shut700", 12, 700, { paneHeight: 0 }]]) {
+        const pg = tracker ? await deskPage(PINNED(n), { height, persist: { focusPaneLayout: "top", tracker }, extra: `localStorage.setItem("pf.focusDockSwitcher", "1");`, rows: false }) : await topDock(n, height);
         await settle(pg);
         l9[name] = await readTop(pg);
+        if (tracker) l9[name].cls = (await layoutOf(pg)).cls;
         if (name === "four900") {
           // The divider dragged down as far as it goes.
           const sp9 = await pg.evaluate(() => {
@@ -22042,12 +22046,13 @@ const trackerPane = await (async () => {
       }
     }
     log.l9 = l9;
-    const floorOk = (x) => x.stacked && x.outline >= 214.5 && x.pane >= 95.5 && near(x.pane, x.want, 0.6) && x.covered && x.rows > 0;
-    checks.push([`29 L9 (3.1, D9; the Phase 3 review): in the desktop's top dock the pane yields to a tall strip and the outline keeps its floor inside the window — ${["tall900", "tall700", "four900", "two900", "grip900", "grip700", "divider"].map((k) => `${k}: strip ${l9[k].strip}${typeof l9[k].top === "number" ? ` (stored ${l9[k].top})` : ""}, pane ${l9[k].pane} (want ${Math.round(l9[k].want * 100) / 100}, stored ${l9[k].view}), outline ${l9[k].outline} of a ${l9[k].body} px body, ${l9[k].rows} rows rendered${l9[k].stacked ? "" : " NOT STACKED IN THE WINDOW"}`).join("; ")}; the divider mid-drag ${l9.dividerDuring}`,
+    const floorOk = (x) => x.stacked && x.outline >= 214.5 && x.pane >= 63.5 && near(x.pane, x.want, 0.6) && x.covered && x.rows > 0;
+    checks.push([`29 L9 (3.1, D9; the Phase 3 review): in the desktop's top dock the pane yields to a tall strip and the outline keeps its floor inside the window — ${["tall900", "tall700", "four900", "two900", "grip900", "grip700", "divider"].map((k) => `${k}: strip ${l9[k].strip}${typeof l9[k].top === "number" ? ` (stored ${l9[k].top})` : ""}, pane ${l9[k].pane} (want ${Math.round(l9[k].want * 100) / 100}, stored ${l9[k].view}), outline ${l9[k].outline} of a ${l9[k].body} px body, ${l9[k].rows} rows rendered${l9[k].stacked ? "" : " NOT STACKED IN THE WINDOW"}`).join("; ")}; the divider mid-drag ${l9.dividerDuring}; the pane dragged shut under 12 pins at 700 (step 8.1): strip ${l9.shut700.strip}, pane ${l9.shut700.pane} (stored ${l9.shut700.view}), outline ${l9.shut700.outline} of a ${l9.shut700.body} px body, ${l9.shut700.rows} rows rendered, .app-body${(l9.shut700.cls ?? "").replace(/^app-body/, "")}`,
       ["tall900", "tall700", "four900", "two900", "grip900", "grip700", "divider"].every((k) => floorOk(l9[k])) &&
-      near(l9.tall900.strip, 540, 1) && near(l9.tall900.outline, 215, 1) && near(l9.tall700.strip, 700 - 356, 1) && near(l9.tall700.pane, 96) && near(l9.tall700.outline, 215, 1) &&
+      near(l9.tall900.strip, 540, 1) && near(l9.tall900.outline, 215, 1) && near(l9.tall700.strip, 700 - 44 - 280, 1) && near(l9.tall700.pane, 64) && near(l9.tall700.outline, 215, 1) &&
+      l9.shut700.stacked && l9.shut700.view === 0 && near(l9.shut700.pane, 0) && near(l9.shut700.strip, 700 - 44 - 280, 1) && near(l9.shut700.outline, l9.shut700.body - l9.shut700.strip - 1, 1) && l9.shut700.outline >= 214.5 && l9.shut700.covered && l9.shut700.rows > 0 && / tracker-collapsed/.test(l9.shut700.cls ?? "") &&
       near(l9.four900.pane, 856 - l9.four900.strip - 216, 0.6) && l9.four900.pane < 338 && near(l9.four900.outline, 215, 1) && near(l9.two900.pane, 338) && l9.two900.outline > 215 &&
-      near(l9.grip900.strip, l9.grip900.top, 0.6) && near(l9.grip900.strip, Math.round(856 * 0.6), 0.6) && near(l9.grip700.strip, l9.grip700.top, 0.6) && near(l9.grip700.strip, 656 - 312, 0.6) && near(l9.grip700.pane, 96) &&
+      near(l9.grip900.strip, l9.grip900.top, 0.6) && near(l9.grip900.strip, Math.round(856 * 0.6), 0.6) && near(l9.grip700.strip, l9.grip700.top, 0.6) && near(l9.grip700.strip, 656 - 280, 0.6) && near(l9.grip700.pane, 64) &&
       typeof l9.divider.view === "number" && near(l9.divider.pane, l9.divider.view, 0.6) && near(l9.divider.view, l9.divider.body - l9.divider.strip - 216, 0.6) && near(l9.dividerDuring, l9.divider.view, 0.6) && near(l9.divider.outline, 215, 1)]);
 
     // L10 (the Phase 3 review): the pane mounting takes its height off the top of the outline's box, which keeps
@@ -23178,8 +23183,9 @@ const trackerPane = await (async () => {
     await sp.evaluate(() => document.activeElement?.blur?.());
     await settle(sp);
 
-    // D4: the clamps — the pane never under 96 px and the outline never under its floor (the body less 216 px),
-    // each committed as drawn, the outline the body less the pane and the divider.
+    // D4: the clamps — the outline never under its floor (the body less 216 px), and the pane, dragged all the way
+    // up, SHUT (step 8.1, Ryan: "draggable all the way to the top so i can completely hide the top pane"; it used to
+    // stop at its 96 px floor) — each committed as drawn, the outline the body less the pane and the divider.
     const d4 = [];
     for (const toY of [890, 50]) {
       const s = await splitOf(sp);
@@ -23195,7 +23201,151 @@ const trackerPane = await (async () => {
     }
     await parkLow(sp);
     log.d4 = d4;
-    checks.push([`29 D4 (3.4): dragged down to y 890 the pane stops at the body less the outline's floor (${d4[0].during} px of ${d4[0].body}, committed ${d4[0].view}, the outline ${d4[0].outline}), and up to y 50 at its own floor (${d4[1].during}, committed ${d4[1].view}, the outline ${d4[1].outline})`, near(d4[0].during, 640) && d4[0].view === 640 && near(d4[0].pane, 640) && near(d4[0].outline, d4[0].body - 641, 1) && near(d4[1].during, 96) && d4[1].view === 96 && near(d4[1].pane, 96) && near(d4[1].outline, d4[1].body - 97, 1)]);
+    checks.push([`29 D4 (3.4, 8.1): dragged down to y 890 the pane stops at the body less the outline's floor (${d4[0].during} px of ${d4[0].body}, committed ${d4[0].view}, the outline ${d4[0].outline}), and up to y 50 it is dragged SHUT (${d4[1].during}, committed ${d4[1].view}, the outline ${d4[1].outline}: the whole body less the divider)`, near(d4[0].during, 640) && d4[0].view === 640 && near(d4[0].pane, 640) && near(d4[0].outline, d4[0].body - 641, 1) && near(d4[1].during, 0) && d4[1].view === 0 && near(d4[1].pane, 0) && near(d4[1].outline, d4[1].body - 1, 1)]);
+
+    // D13 (step 8.1 — Ryan, trying the build: "allow it to be draggable all the way to the top so i can completely hide
+    // the top pane"; he tried the change: "works great"): the pane dragged SHUT, from D4's drag up to y 50. (a) Its row is
+    // 0px and `.app-body` is tracker-collapsed: the pane 0 px tall, hidden, its block padding dropped, and it draws nothing
+    // over the divider or the outline — the main column's head is byte for byte what it is with the pane taken out of the
+    // page (a screenshot of both), and no point round the divider hit-tests into it; the outline is the whole body less
+    // the 1 px divider; the stored 0 is persisted. (b) The divider is still there, right under the TopBar, and grabbable:
+    // its band hit-tests below the TopBar's edge, every TopBar button keeps its own presses (its centre and four points
+    // 2 px inside its corners), and a pointer in the band fades the grip in. (c) A drag down from shut stays shut until
+    // the pointer has passed the 64 px open floor, then opens 1:1, and the release commits the height. (d) Dragged up past
+    // the floor it snaps shut mid-drag (the class on); a pointercancel there puts back what React drew (open, the class
+    // off); released there, it commits 0. (e) A pointercancel mid-drag FROM shut — opened under the pointer, the class
+    // off — puts the class and the 0px row back. (f) A relaunch reads the stored 0 back: shut; the default (null) still
+    // draws 338. (g) Presentation Mode still shows the tracker while it is shut — the pane over the whole body, its
+    // projects drawn — and leaving puts it back shut. The iPad's half is D14.
+    const shutOf = (pg) =>
+      pg.evaluate(() => {
+        const q = (n) => Math.round(n * 100) / 100;
+        const body = document.querySelector(".app-body");
+        const pane = document.querySelector(".tracker-pane");
+        const split = document.querySelector(".tracker-split");
+        const outline = document.querySelector(".outline-scroll");
+        const top = document.querySelector(".topbar");
+        const ps = getComputedStyle(pane);
+        const [pr, sr, or, br] = [pane, split, outline, body].map((el) => el.getBoundingClientRect());
+        const pts = [];
+        for (const fx of [0.05, 0.25, 0.5, 0.75, 0.95]) for (const dy of [-0.5, 0.5, 2, 6, 12, 24, 48]) pts.push([sr.left + sr.width * fx, sr.top + dy]);
+        const paneHits = pts.filter(([x, y]) => document.elementFromPoint(x, y)?.closest(".tracker-pane")).length;
+        const buttons = [...top.querySelectorAll("button")].filter((bt) => bt.getBoundingClientRect().width > 0 && getComputedStyle(bt).visibility !== "hidden");
+        const lost = buttons
+          .filter((bt) => {
+            const r = bt.getBoundingClientRect();
+            return [[r.left + r.width / 2, r.top + r.height / 2], [r.left + 2, r.top + 2], [r.right - 2, r.top + 2], [r.left + 2, r.bottom - 2], [r.right - 2, r.bottom - 2]].some(([x, y]) => !bt.contains(document.elementFromPoint(x, y)));
+          })
+          .map((bt) => bt.getAttribute("aria-label") ?? bt.className);
+        return {
+          cls: body.className,
+          collapsed: body.classList.contains("tracker-collapsed"),
+          row: body.style.getPropertyValue("--tracker-row"),
+          pane: { h: q(pr.height), y: q(pr.top), vis: ps.visibility, padT: ps.paddingTop, padB: ps.paddingBottom, overflow: ps.overflowY },
+          split: { y: q(sr.top), h: q(sr.height), x: q(sr.left), w: q(sr.width), cx: q(sr.left + sr.width / 2) },
+          outline: { y: q(or.top), h: q(or.height) },
+          body: { y: q(br.top), h: q(br.height) },
+          topB: q(top.getBoundingClientRect().bottom),
+          paneHits,
+          points: pts.length,
+          buttons: buttons.length,
+          lost,
+          names: [...document.querySelectorAll(".tracker-project")].map((p) => p.dataset.projectId),
+        };
+      });
+    const d13 = {};
+    {
+      await parkLow(sp);
+      d13.shut = await shutOf(sp);
+      d13.view = (await viewOf(sp)).paneHeight;
+      await sp.waitForTimeout(400);
+      d13.stored = await storedOf(sp);
+      // (a) the head of the main column drawn shut, then with the pane out of the page: the same pixels.
+      const clip = { x: d13.shut.split.x, y: d13.shut.body.y, width: d13.shut.split.w, height: 72 };
+      const shotShut = await sp.screenshot({ clip });
+      await sp.screenshot({ path: `${OUT}/tracker-divider-shut.png`, clip });
+      await sp.addStyleTag({ content: ".qa-no-pane .tracker-pane{display:none !important}" });
+      await sp.evaluate(() => document.documentElement.classList.add("qa-no-pane"));
+      await settle(sp);
+      const shotNone = await sp.screenshot({ clip });
+      await sp.evaluate(() => document.documentElement.classList.remove("qa-no-pane"));
+      await settle(sp);
+      d13.drawsNothing = Buffer.compare(shotShut, shotNone) === 0;
+      // (b) the band below the TopBar's edge, and its fade-in under the pointer.
+      const sh = d13.shut.split;
+      d13.below = await hitsAt(sp, [[sh.cx, sh.y + 1], [sh.cx, sh.y + 4], [sh.cx, sh.y + 7], [sh.x + 4, sh.y + 3], [sh.x + sh.w - 4, sh.y + 3]]);
+      d13.past = await hitsAt(sp, [[sh.cx, sh.y + 10]]);
+      await sp.mouse.move(sh.cx, sh.y + 3, { steps: 3 });
+      await sp.waitForTimeout(300);
+      d13.hover = await splitOf(sp);
+      // (c) a drag down from shut: +30 still shut, +100 open at 100, released there.
+      await sp.mouse.down();
+      await sp.mouse.move(sh.cx, sh.y + 3 + 30, { steps: 2 });
+      d13.down30 = { h: await paneHOf(sp), collapsed: (await shutOf(sp)).collapsed };
+      await sp.mouse.move(sh.cx, sh.y + 3 + 63, { steps: 2 });
+      d13.down63 = { h: await paneHOf(sp), collapsed: (await shutOf(sp)).collapsed };
+      await sp.mouse.move(sh.cx, sh.y + 3 + 100, { steps: 3 });
+      d13.down100 = { h: await paneHOf(sp), collapsed: (await shutOf(sp)).collapsed };
+      await sp.mouse.up();
+      await settle(sp);
+      d13.opened = { h: await paneHOf(sp), view: (await viewOf(sp)).paneHeight, collapsed: (await shutOf(sp)).collapsed, row: (await splitOf(sp)).row, want: await rowSizeOf(sp, 100) };
+      await parkLow(sp);
+      // (d) up past the floor: shut mid-drag; a pointercancel puts back the open 100; released there, 0 is committed.
+      const PROBE_SHUT = `(() => { const b = document.querySelector(".app-body"); return { h: Math.round(document.querySelector(".tracker-pane").getBoundingClientRect().height * 100) / 100, collapsed: b.classList.contains("tracker-collapsed"), row: b.style.getPropertyValue("--tracker-row") }; })()`;
+      d13.upCancel = await pressSplit(sp, { moves: [[0, -20], [0, -60]], end: "cancel", probe: PROBE_SHUT });
+      await settle(sp);
+      d13.afterUpCancel = { h: await paneHOf(sp), view: (await viewOf(sp)).paneHeight, ...(await shutOf(sp)) };
+      d13.upRelease = await pressSplit(sp, { moves: [[0, -30], [0, -80]], probe: PROBE_SHUT });
+      await settle(sp);
+      d13.afterUpRelease = { view: (await viewOf(sp)).paneHeight, ...(await shutOf(sp)) };
+      // (e) from shut, opened under the pointer, then a pointercancel: shut again, the class back.
+      const at = [d13.afterUpRelease.split.cx, d13.afterUpRelease.split.y + 3];
+      d13.downCancel = await pressSplit(sp, { at, moves: [[0, 40], [0, 120]], end: "cancel", probe: PROBE_SHUT });
+      await settle(sp);
+      d13.afterDownCancel = { view: (await viewOf(sp)).paneHeight, ...(await shutOf(sp)) };
+      await parkLow(sp);
+    }
+    // (f) a relaunch: a new page reads the stored view back — shut; and the default (null) still draws 338.
+    {
+      const rp = await deskPage(PANE_NODES, { persist: { tracker: d13.stored.own } });
+      await settle(rp);
+      d13.relaunched = { view: (await viewOf(rp)).paneHeight, ...(await shutOf(rp)) };
+      // (g) Presentation Mode while shut: the tracker shown over the whole body; leaving, shut again.
+      await rp.evaluate(async () => (await window.__PF_APP_IMPORT("/src/state/presentation.ts")).enterPresentation());
+      await settle(rp);
+      d13.presenting = await rp.evaluate(() => {
+        const q = (n) => Math.round(n * 100) / 100;
+        const body = document.querySelector(".app-body");
+        const pane = document.querySelector(".tracker-pane");
+        const [pr, br] = [pane.getBoundingClientRect(), body.getBoundingClientRect()];
+        const names = [...document.querySelectorAll(".tracker-project")].filter((p) => p.getBoundingClientRect().height > 0).map((p) => p.dataset.projectId);
+        const hit = document.elementFromPoint(br.left + br.width / 2, br.top + 40);
+        return { cls: body.className, pane: { x: q(pr.left), y: q(pr.top), w: q(pr.width), h: q(pr.height) }, body: { x: q(br.left), y: q(br.top), w: q(br.width), h: q(br.height) }, vis: getComputedStyle(pane).visibility, names, hitPane: !!hit?.closest(".tracker-pane") };
+      });
+      await rp.evaluate(async () => (await window.__PF_APP_IMPORT("/src/state/presentation.ts")).leavePresentation());
+      await settle(rp);
+      d13.left = { view: (await viewOf(rp)).paneHeight, ...(await shutOf(rp)) };
+      await rp.close();
+      const np = await deskPage(PANE_NODES, { persist: { tracker: { paneHeight: null } } });
+      await settle(np);
+      d13.fresh = { view: (await viewOf(np)).paneHeight, ...(await shutOf(np)) };
+      await np.close();
+    }
+    log.d13 = d13;
+    const shutOk = (x, view = 0) => x.collapsed && x.row === "0px" && near(x.pane.h, 0) && x.pane.vis === "hidden" && x.pane.padT === "0px" && x.pane.padB === "0px" && near(x.split.y, x.body.y) && near(x.split.y, x.topB) && near(x.split.h, 1) && near(x.outline.y, x.split.y + 1) && near(x.outline.h, x.body.h - 1, 1) && x.paneHits === 0 && x.lost.length === 0 && x.buttons > 0 && (view === undefined || x.view === view);
+    d13.ok = {
+      a: shutOk({ ...d13.shut, view: d13.view }) && d13.drawsNothing && d13.stored.own?.paneHeight === 0 && d13.stored.seed?.paneHeight === 0,
+      b: d13.below.every(Boolean) && d13.hover.gripOp === "1" && sameRgba(d13.hover.line, HAIR),
+      c: near(d13.down30.h, 0) && d13.down30.collapsed && near(d13.down63.h, 0) && d13.down63.collapsed && near(d13.down100.h, 100, 0.51) && !d13.down100.collapsed && d13.opened.view === 100 && near(d13.opened.h, 100) && !d13.opened.collapsed && d13.opened.row === d13.opened.want,
+      d: near(d13.upCancel.seen.h, 0) && d13.upCancel.seen.collapsed && d13.upCancel.seen.row === "0px" && near(d13.afterUpCancel.h, 100) && d13.afterUpCancel.view === 100 && !d13.afterUpCancel.collapsed && d13.afterUpCancel.row === d13.opened.want && !d13.afterUpCancel.cls.includes("tracker-resizing") &&
+        near(d13.upRelease.seen.h, 0) && d13.upRelease.seen.collapsed && shutOk(d13.afterUpRelease, 0),
+      e: near(d13.downCancel.seen.h, 120, 0.51) && !d13.downCancel.seen.collapsed && shutOk(d13.afterDownCancel, 0) && !d13.afterDownCancel.cls.includes("tracker-resizing"),
+      f: shutOk(d13.relaunched, 0) && same(d13.relaunched.names, ["pa", "pb"]) && d13.fresh.view === null && !d13.fresh.collapsed && near(d13.fresh.pane.h, 338) && d13.fresh.pane.vis === "visible",
+      g: / presenting/.test(d13.presenting.cls) && d13.presenting.vis === "visible" && near(d13.presenting.pane.y, d13.presenting.body.y) && near(d13.presenting.pane.h, d13.presenting.body.h) && near(d13.presenting.pane.w, d13.presenting.body.w) && same(d13.presenting.names, ["pa", "pb"]) && d13.presenting.hitPane && shutOk(d13.left, 0) && !/ presenting/.test(d13.left.cls),
+    };
+    checks.push([`29 D13 (8.1, Ryan: the divider drags the pane shut): (a) dragged up to y 50 the pane is shut — .app-body${d13.shut.cls.replace(/^app-body/, "")}, its row "${d13.shut.row}", the pane ${d13.shut.pane.h} px, ${d13.shut.pane.vis}, block padding ${d13.shut.pane.padT} / ${d13.shut.pane.padB}; it draws nothing over the divider or the outline (the column's head the same pixels with the pane out of the page: ${d13.drawsNothing}; ${d13.shut.paneHits} of ${d13.shut.points} points round the divider hit it); the divider at y ${d13.shut.split.y}, the TopBar's edge ${d13.shut.topB}, the outline ${d13.shut.outline.h} of a ${d13.shut.body.h} px body; stored ${d13.stored.own?.paneHeight} / seed ${d13.stored.seed?.paneHeight} — ${d13.ok.a}; (b) the band hit-tests below the TopBar (${JSON.stringify(d13.below)}), the ${d13.shut.buttons} TopBar buttons keep their presses (lost: ${JSON.stringify(d13.shut.lost)}), hovered the grip fades in (${d13.hover.gripOp}, the line ${d13.hover.line}) — ${d13.ok.b}; (c) a drag down from shut: +30 ${d13.down30.h} (shut ${d13.down30.collapsed}), +63 ${d13.down63.h}, +100 ${d13.down100.h} (shut ${d13.down100.collapsed}), released: view ${d13.opened.view}, drawn ${d13.opened.h} — ${d13.ok.c}; (d) up past the floor shut mid-drag (${JSON.stringify(d13.upCancel.seen)}), a pointercancel puts back ${d13.afterUpCancel.h} (view ${d13.afterUpCancel.view}, shut ${d13.afterUpCancel.collapsed}); released there it commits ${d13.afterUpRelease.view} — ${d13.ok.d}; (e) a pointercancel mid-drag from shut (opened to ${d13.downCancel.seen.h}, shut ${d13.downCancel.seen.collapsed}) puts the class back (${d13.afterDownCancel.collapsed}, "${d13.afterDownCancel.row}", view ${d13.afterDownCancel.view}) — ${d13.ok.e}; (f) relaunched with the stored view it is shut (${d13.relaunched.view}, ${d13.relaunched.pane.h} px, shut ${d13.relaunched.collapsed}), and the default draws ${d13.fresh.pane.h} (view ${d13.fresh.view}) — ${d13.ok.f}; (g) Presentation Mode while shut shows the tracker (.app-body${d13.presenting.cls.replace(/^app-body/, "")}: the pane ${JSON.stringify(d13.presenting.pane)} over the body ${JSON.stringify(d13.presenting.body)}, ${d13.presenting.vis}, projects ${JSON.stringify(d13.presenting.names)}), and leaving it is shut again (${d13.left.collapsed}, ${d13.left.pane.h} px) — ${d13.ok.g}`, Object.values(d13.ok).every(Boolean)]);
+    await edit(sp, [["setPaneHeight", null]]);
+    await settle(sp);
 
     // D5: a press that commits nothing puts back exactly what React drew: a pointercancel mid-drag; a still
     // click (the default stays the default); another gesture's press mid-drag (the Focus Pane's grip
@@ -23512,6 +23662,50 @@ const trackerPane = await (async () => {
       d9.h0 = d8.h0;
       log.d9 = d9;
       checks.push([`29 D9 (3.4): after a finger's drag up (committed ${d9.view}), iOS's compat mousedown, mouseup and click at the press's start (over ${d9.at.at}) focus nothing (${JSON.stringify(d9.ghost)}); the same three there 450 ms later focus that row (${JSON.stringify(d9.live)}, over ${d9.control.at})`, d9.view === Math.round(d8.h0 - 90) && PANE_NODES.some((n) => n.id === d9.at.at) && d9.ghost.editor === null && d9.live.editor === d9.control.at && d9.control.at === d9.at.at]);
+    }
+
+    // D14 (step 8.1, the iPad's half of D13): the pane shut on the iPad page — its row 0, hidden, drawing nothing over
+    // the divider, which is drawn (the hairline, the grip shown) right under the TopBar; its 120 × 44 / 14 em target
+    // reachable BELOW the TopBar's edge (the half of it under the line), every TopBar button keeping its own presses;
+    // a finger dragging it down from shut stays shut until it has passed the 64 px open floor, then opens 1:1 and its
+    // lift commits the height; a finger dragging it up past the floor shuts it, the lift committing 0.
+    {
+      await edit(ipd, [["setPaneHeight", 0]]);
+      await settle(ipd);
+      await parkLow(ipd);
+      const d14 = { shut: await shutOf(ipd), look: await splitOf(ipd) };
+      const sh = d14.shut.split;
+      d14.below = await hitsAt(ipd, [[sh.cx, sh.y + 2], [sh.cx, sh.y + 10], [sh.cx, sh.y + 20], [sh.cx - 58, sh.y + 6], [sh.cx + 58, sh.y + 6]]);
+      {
+        const path = `${OUT}/tracker-divider-shut-ipad.png`;
+        await ipd.screenshot({ path, clip: { x: sh.x, y: 0, width: sh.w, height: 100 } });
+        log.shotDividerShutIpad = path;
+      }
+      const PROBE_SHUT = `(() => { const b = document.querySelector(".app-body"); return { h: Math.round(document.querySelector(".tracker-pane").getBoundingClientRect().height * 100) / 100, collapsed: b.classList.contains("tracker-collapsed") }; })()`;
+      d14.short = await pressSplit(ipd, { type: "touch", at: [sh.cx, sh.y + 10], moves: [[0, 20], [0, 50]], end: "none", probe: PROBE_SHUT });
+      d14.open = await ipd.evaluate(async () => {
+        const p = window.__qaSplitPress;
+        const ev = (kind, y) => p.t.dispatchEvent(new PointerEvent(kind, { pointerId: p.id, pointerType: "touch", isPrimary: true, button: kind === "pointermove" ? -1 : 0, buttons: kind === "pointerup" ? 0 : 1, clientX: p.x, clientY: y, bubbles: true, cancelable: true, composed: true }));
+        ev("pointermove", p.y + 100);
+        await new Promise((res) => requestAnimationFrame(() => requestAnimationFrame(res)));
+        const b = document.querySelector(".app-body");
+        const mid = { h: Math.round(document.querySelector(".tracker-pane").getBoundingClientRect().height * 100) / 100, collapsed: b.classList.contains("tracker-collapsed") };
+        ev("pointerup", p.y + 100);
+        return mid;
+      });
+      await settle(ipd);
+      d14.opened = { view: (await viewOf(ipd)).paneHeight, h: await paneHOf(ipd), collapsed: (await shutOf(ipd)).collapsed };
+      d14.up = await pressSplit(ipd, { type: "touch", moves: [[0, -40], [0, -120]], probe: PROBE_SHUT });
+      await settle(ipd);
+      d14.after = { view: (await viewOf(ipd)).paneHeight, ...(await shutOf(ipd)) };
+      log.d14 = d14;
+      const ok14 =
+        shutOk({ ...d14.shut, view: 0 }) && sameRgba(d14.look.line, HAIR) && d14.look.gripOp === "1" && d14.below.every(Boolean) &&
+        near(d14.short.seen.h, 0) && d14.short.seen.collapsed && near(d14.open.h, 150, 0.51) && !d14.open.collapsed && d14.opened.view === 150 && near(d14.opened.h, 150) && !d14.opened.collapsed &&
+        near(d14.up.seen.h, 0) && d14.up.seen.collapsed && shutOk(d14.after, 0);
+      checks.push([`29 D14 (8.1, D19): on the iPad page the pane shut is hidden (.app-body${d14.shut.cls.replace(/^app-body/, "")}, the pane ${d14.shut.pane.h} px, ${d14.shut.pane.vis}, ${d14.shut.paneHits} of ${d14.shut.points} points hit it), the divider drawn (${d14.look.line}, the grip at ${d14.look.gripOp}) at y ${sh.y} under the TopBar's edge (${d14.shut.topB}); its handle hit-tests below the TopBar (${JSON.stringify(d14.below)}) and the ${d14.shut.buttons} TopBar buttons keep their presses (lost: ${JSON.stringify(d14.shut.lost)}); a finger dragging it down stays shut at +50 (${JSON.stringify(d14.short.seen)}), opens at +150 (${JSON.stringify(d14.open)}) and its lift commits ${d14.opened.view} (drawn ${d14.opened.h}); dragged up past the floor (${JSON.stringify(d14.up.seen)}) the lift commits ${d14.after.view}, shut ${d14.after.collapsed}`, ok14]);
+      await edit(ipd, [["setPaneHeight", null]]);
+      await settle(ipd);
     }
     await ipd.close();
 

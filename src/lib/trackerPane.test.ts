@@ -45,25 +45,37 @@ describe("the pane's height", () => {
     expect(paneHeightIn(null, 500)).toBe(284);
   });
 
-  it("is clamped to at least 96 px and to the body less the outline's floor (216 px), the pane's floor winning", () => {
-    expect(TRACKER_PANE_MIN).toBe(96);
+  // Step 8.1 (Ryan, 2026-12-14): the divider drags the pane shut, so its floor is now the smallest OPEN
+  // height, 64 px (it was 96, the mockup's drag floor, when the pane never collapsed), and the column floor
+  // the top dock's strip leaves follows it (280, was 312).
+  it("is clamped, OPEN, to at least 64 px and to the body less the outline's floor (216 px), the pane's floor winning", () => {
+    expect(TRACKER_PANE_MIN).toBe(64);
     expect(TRACKER_OUTLINE_FLOOR).toBe(216);
-    // The whole column floor the top dock's strip leaves: the pane's 96, the divider and the outline's 215.
-    expect(TRACKER_COLUMN_FLOOR).toBe(312);
+    // The whole column floor the top dock's strip leaves: the pane's 64, the divider and the outline's 215.
+    expect(TRACKER_COLUMN_FLOOR).toBe(280);
     // The mockup's own drag ceiling: 640 in its 856 px main column.
     expect(paneHeightIn(5000, 856)).toBe(640);
-    expect(paneHeightIn(10, 856)).toBe(96);
+    expect(paneHeightIn(10, 856)).toBe(64);
     expect(paneHeightIn(412, 856)).toBe(412);
     // A short window: the default would leave the outline under its floor.
     expect(paneHeightIn(null, 356)).toBe(140);
-    // Too short for both floors: the pane keeps its 96.
-    expect(paneHeightIn(null, 256)).toBe(96);
-    expect(paneHeightIn(300, 256)).toBe(96);
+    // Too short for both floors: an open pane keeps its 64.
+    expect(paneHeightIn(null, 256)).toBe(64);
+    expect(paneHeightIn(300, 256)).toBe(64);
+    expect(paneHeightIn(null, 200)).toBe(64);
+  });
+
+  it("is 0 when stored 0 — the pane dragged shut (step 8.1) — at any window, never clamped up to its floor", () => {
+    for (const col of [856, 980, 356, 256, 64, 0]) expect(paneHeightIn(0, col)).toBe(0);
+    // Only an exact 0 is shut: a stored height under the floor is drawn at it (storedPaneHeight never keeps one).
+    expect(paneHeightIn(1, 856)).toBe(64);
   });
 
   it("is drawn by the grid as one clamp() over the body's own height, the same rule as paneHeightIn", () => {
-    expect(trackerRowSize(null)).toBe("clamp(96px, 338px, 100% - 216px)");
-    expect(trackerRowSize(412)).toBe("clamp(96px, 412px, 100% - 216px)");
+    expect(trackerRowSize(null)).toBe("clamp(64px, 338px, 100% - 216px)");
+    expect(trackerRowSize(412)).toBe("clamp(64px, 412px, 100% - 216px)");
+    // Shut: a 0 px row, no clamp (styles.css's top dock reads min(64px, row) as its floor, 0 here).
+    expect(trackerRowSize(0)).toBe("0px");
   });
 });
 
@@ -117,14 +129,40 @@ describe("the divider's drag (step 3.4)", () => {
     expect(dragPaneHeight(338, 100, 856)).toBe(438);
     expect(dragPaneHeight(338, -100, 856)).toBe(238);
     expect(dragPaneHeight(338, 0, 856)).toBe(338);
-    // The outline keeps its floor (856 − 216 = 640, the mockup's ceiling) and the pane its 96.
+    // The outline keeps its floor (856 − 216 = 640, the mockup's ceiling); dragged all the way up the pane
+    // snaps shut (step 8.1 — it used to stop at its 96 px floor).
     expect(dragPaneHeight(338, 2000, 856)).toBe(640);
-    expect(dragPaneHeight(338, -2000, 856)).toBe(96);
-    // A window too short for both floors: the pane's wins.
-    expect(dragPaneHeight(96, 50, 280)).toBe(96);
+    expect(dragPaneHeight(338, -2000, 856)).toBe(0);
+    // A window too short for both floors: an open pane's wins.
+    expect(dragPaneHeight(64, 50, 280)).toBe(64);
+    expect(dragPaneHeight(96, 50, 280)).toBe(64);
     // Back from past a clamp, it follows the pointer again from where the press began.
     expect(dragPaneHeight(338, 400, 856)).toBe(640);
     expect(dragPaneHeight(338, 250, 856)).toBe(588);
+  });
+
+  it("snaps the pane shut above its 64 px open floor, and opens it again past the floor (step 8.1)", () => {
+    // From the default 338: up 274 is exactly 64, still open; anything under the floor (before the rounding to
+    // whole px) is shut.
+    expect(dragPaneHeight(338, -274, 856)).toBe(64);
+    expect(dragPaneHeight(338, -274.4, 856)).toBe(0);
+    expect(dragPaneHeight(338, -275, 856)).toBe(0);
+    expect(dragPaneHeight(338, -338, 856)).toBe(0);
+    // Back down in the same drag: open again from the floor, 1:1 with the pointer.
+    expect(dragPaneHeight(338, -200, 856)).toBe(138);
+    // From shut (drawn 0): nothing until the pointer has travelled past the floor, then the floor and on.
+    expect(dragPaneHeight(0, 10, 856)).toBe(0);
+    expect(dragPaneHeight(0, 63, 856)).toBe(0);
+    expect(dragPaneHeight(0, 63.5, 856)).toBe(0);
+    expect(dragPaneHeight(0, 64, 856)).toBe(64);
+    expect(dragPaneHeight(0, 300, 856)).toBe(300);
+    expect(dragPaneHeight(0, 2000, 856)).toBe(640);
+    // Upward from shut stays shut.
+    expect(dragPaneHeight(0, -40, 856)).toBe(0);
+    // A window too short for both floors: past the floor it opens at the floor.
+    expect(dragPaneHeight(0, 120, 200)).toBe(64);
+    // Every answer is a stored form: 0 stays 0.
+    for (const h of [0, 64, 138, 640]) expect(storedPaneHeight(h)).toBe(h);
   });
 
   it("draws whole px, the stored form, so the release commits exactly what it drew", () => {

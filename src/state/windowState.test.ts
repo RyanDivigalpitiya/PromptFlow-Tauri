@@ -100,6 +100,24 @@ describe("the tracker's view in the window state", () => {
     expect(own.tracker.paneHeight).toBeNull();
   });
 
+  it("a pane dragged shut (a stored 0, step 8.1) persists and comes back shut after a reload; the default (null) stays the default", async () => {
+    const ws = await load();
+    ws.getState().updateTracker((v) => setPaneHeight(v, 0));
+    expect(ws.getState().tracker.paneHeight).toBe(0);
+    vi.advanceTimersByTime(300);
+    expect(JSON.parse(localStorage.getItem("pf.win.main") ?? "null").tracker.paneHeight).toBe(0);
+    expect(JSON.parse(localStorage.getItem("pf.lastWindowState") ?? "null").tracker.paneHeight).toBe(0);
+    // The relaunch: the module reads its key again, and 0 is kept, never raised to the open floor.
+    expect((await load()).getState().tracker.paneHeight).toBe(0);
+    // Dragged open again, it stores the height; a window with nothing stored still starts at the default.
+    const again = await load();
+    again.getState().updateTracker((v) => setPaneHeight(v, 200));
+    vi.advanceTimersByTime(300);
+    expect((await load()).getState().tracker.paneHeight).toBe(200);
+    localStorage.clear();
+    expect((await load()).getState().tracker.paneHeight).toBeNull();
+  });
+
   it("updateTracker applies an edit, and an edit that changes nothing sets nothing", async () => {
     const ws = await load();
     const seen: TrackerView[] = [];

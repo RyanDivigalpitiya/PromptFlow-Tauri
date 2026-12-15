@@ -232,12 +232,18 @@ describe("the other parts of the view", () => {
 
   it("stores a dragged pane height in whole px, never under the pane's floor; null is the default", () => {
     expect(storedPaneHeight(412.4)).toBe(412);
-    expect(storedPaneHeight(20)).toBe(96);
+    // Under the open floor: the floor, 64 since step 8.1 (it was 96) …
+    expect(storedPaneHeight(20)).toBe(64);
+    expect(storedPaneHeight(0.4)).toBe(64);
+    // … but 0 is the pane dragged shut, kept as 0 (step 8.1).
+    expect(storedPaneHeight(0)).toBe(0);
     expect(storedPaneHeight(null)).toBeNull();
     expect(storedPaneHeight(Number.NaN)).toBeNull();
     expect(storedPaneHeight(Number.POSITIVE_INFINITY)).toBeNull();
     const v = setPaneHeight(DEFAULT_TRACKER_VIEW, 450.6);
     expect(v.paneHeight).toBe(451);
+    // Dragged shut (step 8.1): stored as 0, a change of the view like any height.
+    expect(setPaneHeight(v, 0).paneHeight).toBe(0);
     expect(setPaneHeight(v, 451)).toBe(v);
     expect(setPaneHeight(v, null).paneHeight).toBeNull();
   });
@@ -392,8 +398,12 @@ describe("sanitizeTrackerView (a persisted copy, untrusted)", () => {
 
   it("a height is stored as whole px over the floor; NaN, Infinity and non-numbers are the default", () => {
     expect(sanitizeTrackerView({ paneHeight: 250.7 }).paneHeight).toBe(251);
-    expect(sanitizeTrackerView({ paneHeight: 12 }).paneHeight).toBe(96);
-    expect(sanitizeTrackerView({ paneHeight: -40 }).paneHeight).toBe(96);
+    // Under the open floor: the floor, 64 since step 8.1 (it was 96).
+    expect(sanitizeTrackerView({ paneHeight: 12 }).paneHeight).toBe(64);
+    // 0 is the pane dragged shut (step 8.1) and survives a reload; a negative height (no drag writes
+    // one) reads as shut too, rather than as the floor it was before the pane could be shut.
+    expect(sanitizeTrackerView({ paneHeight: 0 }).paneHeight).toBe(0);
+    expect(sanitizeTrackerView({ paneHeight: -40 }).paneHeight).toBe(0);
     for (const h of [Number.NaN, Number.POSITIVE_INFINITY, "300", null, true, {}]) expect(sanitizeTrackerView({ paneHeight: h }).paneHeight).toBeNull();
   });
 

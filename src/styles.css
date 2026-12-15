@@ -221,18 +221,20 @@ body {
    In that top dock the strip shares the main column, so the pane must yield to it (the Phase 3
    review: a tall strip and the pane's own height pushed the outline out of the window). The grid
    reserves the outline's floor first — its row's minimum, 215px, or what the body leaves below the
-   pane's floor and the divider in a window too short for both — then gives the pane, from its 96px
-   floor, only the space the strip and that floor leave, up to its own height (`minmax(96px, …)`; the
-   strip is sized by its content before any free space is shared out). And the strip's cap, with the
-   pane drawn, also leaves that whole column floor (lib/trackerPane.ts `TRACKER_COLUMN_FLOOR`, 312px
-   under the 44px TopBar), so the floors always fit: FocusPane's drag clamps to the same. */
+   pane's floor and the divider in a window too short for both — then gives the pane, from its 64px
+   open floor, only the space the strip and that floor leave, up to its own height
+   (`minmax(min(64px, row), row)`: a pane dragged shut is a 0px row, whose floor is 0 too; the strip
+   is sized by its content before any free space is shared out). And the strip's cap, with the pane
+   drawn, also leaves that whole column floor (lib/trackerPane.ts `TRACKER_COLUMN_FLOOR`, 280px under
+   the 44px TopBar; 312 before the pane could be dragged shut and its open floor went from 96 to 64,
+   step 8.1), so the floors always fit: FocusPane's drag clamps to the same. */
 .app-body.with-tracker:not(.sidebar) {
-  grid-template-rows: auto minmax(96px, var(--tracker-row)) auto minmax(min(215px, 100% - 97px), 1fr);
+  grid-template-rows: auto minmax(min(64px, var(--tracker-row)), var(--tracker-row)) auto minmax(min(215px, 100% - 65px), 1fr);
   grid-template-areas: "focus" "tracker" "split" "outline";
 }
 
 .app-body.with-tracker:not(.sidebar) > .focus-pane-shell {
-  max-height: min(60vh, 100vh - 44px - 312px);
+  max-height: min(60vh, 100vh - 44px - 280px);
 }
 
 .app-body.sidebar.with-tracker {
@@ -256,6 +258,17 @@ body {
 
 .tracker-pane::-webkit-scrollbar {
   display: none;
+}
+
+/* The pane dragged shut (step 8.1, Ryan: "draggable all the way to the top so i can completely hide the top
+   pane"; a stored height of 0, `.tracker-collapsed`, App.tsx and TrackerSplit's drag): its row is 0px, and its
+   own padding would otherwise hold it open over the divider and the outline, so it drops its block padding (an
+   exemption from equal padding: it draws nothing) and is hidden; only the divider stays, to drag it open
+   again. Presentation Mode still shows the tracker (`:not(.presenting)`). */
+.app-body.tracker-collapsed:not(.presenting) > .tracker-pane {
+  padding-block: 0;
+  overflow: hidden;
+  visibility: hidden;
 }
 
 /* Presentation Mode (Project Tracker plan step 5.2; state/presentation.ts, App.tsx's `.presenting`): the tracker's

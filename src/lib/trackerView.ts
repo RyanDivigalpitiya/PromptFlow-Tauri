@@ -46,7 +46,8 @@ export interface TrackerView {
   readonly folded: readonly string[];
   /** The pane's height as the user dragged it, in CSS px; null until dragged, which is the default:
    * the mockup's 338 px (`TRACKER_PANE_DEFAULT` in `lib/trackerPane.ts`). Either way it is drawn
-   * clamped against the window (`trackerRowSize`). */
+   * clamped against the window (`trackerRowSize`). 0 is the pane dragged shut (step 8.1): hidden,
+   * only its divider drawn, kept so across a relaunch like any height. */
   readonly paneHeight: number | null;
   readonly present: PresentView;
 }
@@ -67,11 +68,13 @@ export const DEFAULT_TRACKER_VIEW: TrackerView = Object.freeze({
 
 // ---- the pane's height as stored ---------------------------------------------------------------
 
-/** A dragged height as stored: whole px, never below the pane's floor (`TRACKER_PANE_MIN`); anything
- * that is not a finite number is the default (null). The window's own clamp is applied where it is
- * drawn (`trackerRowSize`), so a window made smaller later never strands a stored height. */
+/** A dragged height as stored: whole px, never below the pane's open floor (`TRACKER_PANE_MIN`) — but
+ * 0 (or less) is the pane dragged shut (step 8.1) and stays 0; anything that is not a finite number is
+ * the default (null). The window's own clamp is applied where it is drawn (`trackerRowSize`), so a
+ * window made smaller later never strands a stored height. */
 export function storedPaneHeight(h: number | null): number | null {
   if (h === null || typeof h !== "number" || !Number.isFinite(h)) return null;
+  if (h <= 0) return 0; // the pane dragged shut (hidden), step 8.1
   return Math.max(TRACKER_PANE_MIN, Math.round(h));
 }
 

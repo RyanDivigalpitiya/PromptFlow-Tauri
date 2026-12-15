@@ -372,6 +372,11 @@ function contentHeight(el: HTMLElement): number {
  * exactly what React rendered and commits nothing. A finger's moved drag leaves no ghost click: iOS's
  * compat events at the press's start, by then over a chevron or an outline row, are eaten
  * (`eatGripCompat`). Presenting (step 5.2) it is hidden with the rest of the body and `inert`.
+ *
+ * Dragged above the pane's 64 px open floor the pane snaps SHUT (step 8.1, Ryan's ask: `dragPaneHeight`
+ * gives 0): a `0px` row and `.tracker-collapsed` on `.app-body`, toggled here on every move, on the
+ * release and on every abort (put back from what React drew), as App.tsx sets it from a stored 0 — the
+ * pane hidden, only this divider left, right under the TopBar, whose drag opens it again past the floor.
  */
 const TrackerSplit = memo(function TrackerSplit({ paneRef, font, present }: { paneRef: React.RefObject<HTMLElement | null>; font: string; present: boolean }) {
   const splitRef = useRef<HTMLDivElement>(null);
@@ -416,10 +421,17 @@ const TrackerSplit = memo(function TrackerSplit({ paneRef, font, present }: { pa
     const abort = () => {
       finish();
       // Not once the pane is gone: React has taken the row off `.app-body` with it.
-      if (body.classList.contains("with-tracker")) body.style.setProperty("--tracker-row", rendered);
+      if (body.classList.contains("with-tracker")) {
+        body.style.setProperty("--tracker-row", rendered);
+        body.classList.toggle("tracker-collapsed", rendered === "0px");
+      }
     };
     end = trackPress(src, {
-      move: (ev) => body.style.setProperty("--tracker-row", trackerRowSize(heightAt(ev))),
+      move: (ev) => {
+        const h = heightAt(ev);
+        body.style.setProperty("--tracker-row", trackerRowSize(h));
+        body.classList.toggle("tracker-collapsed", h === 0);
+      },
       up: (ev) => {
         if (!paneDragCommits(ev.clientY - startY, touch ? SLOP_PX : 0)) {
           abort();
@@ -427,6 +439,7 @@ const TrackerSplit = memo(function TrackerSplit({ paneRef, font, present }: { pa
         }
         const h = heightAt(ev);
         body.style.setProperty("--tracker-row", trackerRowSize(h));
+        body.classList.toggle("tracker-collapsed", h === 0);
         finish();
         editView((v) => setPaneHeight(v, h));
         if (touch) eatGripCompat({ x: startX, y: startY }, { x: ev.clientX, y: ev.clientY });
