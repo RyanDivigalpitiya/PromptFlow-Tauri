@@ -8,7 +8,7 @@ import {
   useSyncExternalStore,
 } from "react";
 import { api } from "../lib/api";
-import { adjustRangesForEdit, mapOffsetThroughEdit, toggleBold } from "../lib/bold";
+import { adjustRangesAt, mapOffsetThroughEdit, toggleBold, type EditPlace } from "../lib/bold";
 import {
   caretBoxAt,
   caretLineInfo,
@@ -49,7 +49,7 @@ import { pendingAfterSelection, runsAcrossEdit, toggleAtCaret, type PendingTypin
 import { setPasteTarget } from "../state/pasteTarget";
 import { tapRegionRef } from "../lib/touchPress";
 import type { NodeRec } from "../lib/types";
-import { applyWrap, wrapAction } from "../lib/wrap";
+import { applyWrap, wrapAction, wrapRuns } from "../lib/wrap";
 import {
   deleteAndFocusPrev,
   moveFocused,
@@ -524,10 +524,14 @@ export const RowEditor = memo(function RowEditor(p: RowEditorProps) {
   /** Adopt an edited text: adjust every style run across the splice, then render,
    * restore the caret, and persist. Every route text takes into the editor ends here (a typed key,
    * a paste, an IME commit, dictation and the iPad's keyless claims, the iPhone toolbar's Paste, a
-   * drop), but for the typed delimiter that wraps a selection, which runs `carryRuns` itself. */
-  const commitText = (next: string, caretStart: number, caretEnd = caretStart, snap = false) => {
+   * drop), but for the typed delimiter that wraps a selection, which runs `carryRuns` itself.
+   *
+   * `place` says where the edit was made (`adjustRangesAt`, 8.1's review): an edit WebKit made is read at
+   * the caret after it (the default, `caretEnd`) — a key typed after a bold word that a space follows is
+   * that word's, never the space's —, a model splice at the exact span it replaced. */
+  const commitText = (next: string, caretStart: number, caretEnd = caretStart, snap = false, place: EditPlace = { caret: caretEnd }) => {
     const prev = local ?? rec.text;
-    carryRuns(prev, next, (ranges) => adjustRangesForEdit(ranges, prev, next));
+    carryRuns(prev, next, (ranges) => adjustRangesAt(ranges, prev, next, place));
     caretReq.current = { start: caretStart, end: caretEnd, snap };
     setLocal(next);
     setStyleEpoch((v) => v + 1);
@@ -547,7 +551,8 @@ export const RowEditor = memo(function RowEditor(p: RowEditorProps) {
       setStyleEpoch((v) => v + 1);
       return;
     }
-    commitText(next, at, sel?.end ?? at);
+    // Read at the caret WebKit left (the end of what went in), or by the diff alone when there is none.
+    commitText(next, at, sel?.end ?? at, false, { caret: sel ? sel.end : null });
   };
 
   const insertText = (ins: string) => {
@@ -555,7 +560,7 @@ export const RowEditor = memo(function RowEditor(p: RowEditorProps) {
     if (!el) return;
     const sel = selectionOffsets(el) ?? { start: value.length, end: value.length };
     const next = value.slice(0, sel.start) + ins + value.slice(sel.end);
-    commitText(next, sel.start + ins.length);
+    commitText(next, sel.start + ins.length, undefined, false, { from: sel.start, to: sel.end });
   };
   pasteRef.current = insertText;
 
@@ -564,21 +569,25 @@ export const RowEditor = memo(function RowEditor(p: RowEditorProps) {
    * Italic / Underline, which arrive as `formatBold` / `formatItalic` / `formatUnderline`, and the
    * keyboard bar's B / I / U, which dispatch the key. With the caret COLLAPSED there is nothing to
    * toggle, so — as on macOS — it flips the style of the text typed NEXT at that caret instead, a
-   * one-shot pending typing style (`toggleAtCaret`, lib/typingStyle.ts), which a second press flips back. */
+   * one-shot pending typing style (`toggleAtCaret`, lib/typingStyle.ts), which a second press flips back,
+   * and sends nothing. */
   const toggleStyle = (which: StyleWhich, selStart: number, selEnd: number) => {
     const runs = which === "bold" ? localBold : which === "italic" ? localItalic : localUnderline;
     if (selStart === selEnd) {
       // The pending value is the opposite of what typing here would get (D6's start bold included), and
       // for bold the start bold follows it: a ⌘B ends the hold, and on the empty row plain declines it.
+      // Nothing else changes — neither the text nor a run — so nothing is drawn and nothing SENT: a
+      // set_text here would stamp the node edited for nothing, an undo step that undoes nothing and a
+      // sync push of an unchanged node (8.1's review). The text typed next carries it.
       const t = toggleAtCaret({ pending: pendingTyping.current, startBold: startBold.current }, which, runs.current, value, selStart, () => isTrackedRow(p.nodeId));
       pendingTyping.current = t.pending;
       startBold.current = t.startBold;
-    } else {
-      pendingTyping.current = null;
-      runs.current = toggleBold(runs.current, value.length, selStart, selEnd);
-      // A ⌘B ends D6's hold, so its un-bold stays.
-      if (which === "bold") startBold.current = afterBoldToggle(value);
+      return;
     }
+    pendingTyping.current = null;
+    runs.current = toggleBold(runs.current, value.length, selStart, selEnd);
+    // A ⌘B ends D6's hold, so its un-bold stays.
+    if (which === "bold") startBold.current = afterBoldToggle(value);
     caretReq.current = { start: selStart, end: selEnd };
     setStyleEpoch((v) => v + 1);
     send(value);
@@ -626,15 +635,10 @@ export const RowEditor = memo(function RowEditor(p: RowEditorProps) {
       if (action) {
         e.preventDefault();
         const r = applyWrap(action, e.key, value, selStart, selEnd);
-        // Two single-splice adjustments (old→mid, mid→final): a wrap edits TWO
-        // positions, which one adjustRangesForEdit call mis-models.
-        const step = (ranges: number[]) =>
-          adjustRangesForEdit(
-            adjustRangesForEdit(ranges, value, r.mid),
-            r.mid,
-            r.text,
-          );
-        carryRuns(value, r.text, step);
+        // A wrap edits TWO positions, which one splice mis-models: its runs follow both, placed where
+        // the action makes them, and both delimiters take the first selected character's style
+        // (`wrapRuns`, 8.1's review).
+        carryRuns(value, r.text, (ranges) => wrapRuns(ranges, value.length, action, selStart, selEnd));
         caretReq.current = { start: r.selStart, end: r.selEnd };
         setLocal(r.text);
         setStyleEpoch((v) => v + 1);
@@ -663,6 +667,9 @@ export const RowEditor = memo(function RowEditor(p: RowEditorProps) {
       commitText(
         value.slice(0, selStart) + e.key + value.slice(selEnd),
         selStart + e.key.length,
+        undefined,
+        false,
+        { from: selStart, to: selEnd },
       );
       return;
     }
@@ -787,7 +794,7 @@ export const RowEditor = memo(function RowEditor(p: RowEditorProps) {
         const r = deleteRange(kind, value, selStart, selEnd);
         if (value.slice(r.from, r.to).includes("\n")) {
           e.preventDefault();
-          commitText(value.slice(0, r.from) + value.slice(r.to), r.from);
+          commitText(value.slice(0, r.from) + value.slice(r.to), r.from, r.from, false, { from: r.from, to: r.to });
           return;
         }
       }
@@ -802,7 +809,7 @@ export const RowEditor = memo(function RowEditor(p: RowEditorProps) {
     if (del) {
       e.preventDefault();
       const r = editableDeleteRange(del, el, value, selStart, selEnd);
-      if (r.from !== r.to) commitText(value.slice(0, r.from) + value.slice(r.to), r.from, r.from, true);
+      if (r.from !== r.to) commitText(value.slice(0, r.from) + value.slice(r.to), r.from, r.from, true, { from: r.from, to: r.to });
       return;
     }
 
@@ -909,6 +916,9 @@ export const RowEditor = memo(function RowEditor(p: RowEditorProps) {
       commitText(
         value.slice(0, bullet.lineStart) + value.slice(bullet.markerEnd),
         bullet.lineStart,
+        undefined,
+        false,
+        { from: bullet.lineStart, to: bullet.markerEnd },
       );
       return;
     }
@@ -919,7 +929,8 @@ export const RowEditor = memo(function RowEditor(p: RowEditorProps) {
       // thing on the same line, or the gesture is unpredictable.
       e.preventDefault();
       const r = indentLines(value, selStart, selEnd, decision === "indentText");
-      if (r) commitText(r.text, r.start, r.end);
+      // Several lines may move: no one splice to name, so the diff reads it (as before 8.1's review).
+      if (r) commitText(r.text, r.start, r.end, false, { caret: null });
       return;
     }
     if (decision === "passthrough") {
@@ -977,7 +988,7 @@ export const RowEditor = memo(function RowEditor(p: RowEditorProps) {
           const sel = el ? selectionOffsets(el) : null;
           if (!sel || sel.start === sel.end) return;
           e.clipboardData.setData("text/plain", value.slice(sel.start, sel.end));
-          commitText(value.slice(0, sel.start) + value.slice(sel.end), sel.start);
+          commitText(value.slice(0, sel.start) + value.slice(sel.end), sel.start, sel.start, false, { from: sel.start, to: sel.end });
         }}
         // NEVER set spellCheck={false} here. In WebKit that attribute is a HARD
         // GATE on the whole text-checking pipeline: Editor::markAllMisspellings-

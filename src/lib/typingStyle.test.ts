@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { adjustRangesForEdit, toggleBold } from "./bold";
+import { adjustRangesAt, adjustRangesForEdit, toggleBold } from "./bold";
 import type { StyleWhich } from "./mobileInput";
 import { afterBoldToggle, type StartBold } from "./startBold";
 import {
@@ -29,9 +29,10 @@ const session = (text = "", runs: Partial<StyleRuns> = {}, caret = text.length):
   pending: null,
   caret,
 });
-/** An edit of the whole text, its caret after it at `caret`. */
+/** An edit of the whole text, its caret after it at `caret` — carried as RowEditor carries an edit WebKit made:
+ * read at that caret (`adjustRangesAt`, 8.1's review). */
 function edit(s: Session, next: string, caret: number, tracked = false): Session {
-  const r = runsAcrossEdit({ pending: s.pending, startBold: s.startBold }, s.runs, s.text, next, () => tracked);
+  const r = runsAcrossEdit({ pending: s.pending, startBold: s.startBold }, s.runs, s.text, next, () => tracked, (x) => adjustRangesAt(x, s.text, next, { caret }));
   return { text: next, runs: r.runs, startBold: r.startBold, pending: null, caret };
 }
 /** Keys typed one at a time at the caret. */
@@ -182,6 +183,29 @@ describe("a session: the style before the caret, and the collapsed caret's pendi
     const s = type(key(session("aaa", { bold: [0, 3] }, 1), "bold"), "a");
     expect(s.text).toBe("aaaa");
     expect(s.runs.bold).toEqual([0, 1, 2, 2]);
+  });
+
+  it("a key typed at the end of a bold word that a space follows is the word's: bold, key after key (8.1's review)", () => {
+    // "Phase 1 — Build", "Phase 1" bold, the caret at 7: " a" goes in bold. (The greedy diff read the space as typed
+    // after the existing one, and both keys came out plain.)
+    const s = type(session("Phase 1 — Build", { bold: [0, 7] }, 7), " a");
+    expect(s.text).toBe("Phase 1 a — Build");
+    expect(s.runs.bold).toEqual([0, 9]);
+    // "Deploy to prod" + " staging" at 6; "Note: call Sam" underlined "Note:" + " also" at 5.
+    expect(type(session("Deploy to prod", { bold: [0, 6] }, 6), " staging").runs.bold).toEqual([0, 14]);
+    expect(type(session("Note: call Sam", { underline: [0, 5] }, 5), " also").runs.underline).toEqual([0, 10]);
+    // The reverse: after a plain word followed by a bold " Bold", " x" stays plain.
+    expect(type(session("plain Bold", { bold: [5, 5] }, 5), " x").runs.bold).toEqual([7, 5]);
+  });
+
+  it("there, ONE ⌘B means plain: the pending value and the edit read the same caret (8.1's review)", () => {
+    // insertionStyle at 7 is bold, so ⌘B pends plain; the space typed is read at 7 too, so it takes the pending value.
+    const k = key(session("Phase 1 — Build", { bold: [0, 7] }, 7), "bold");
+    expect(k.pending).toEqual({ at: 7, bold: false });
+    const s = type(k, " a");
+    expect(s.runs.bold).toEqual([0, 7]);
+    // …and after a plain word followed by a bold " Bold", one ⌘B means bold.
+    expect(type(key(session("plain Bold", { bold: [5, 5] }, 5), "bold"), " x").runs.bold).toEqual([5, 7]);
   });
 
   it("at offset 0 of a bold text typing is bold (the first character's style); after a ⌘B there, plain", () => {

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { adjustRangesForEdit, editSplice, insertionStyle, insertStyled, mapOffsetThroughEdit, toggleBold } from "./bold";
+import { adjustRangesAt, adjustRangesForEdit, adjustRangesForSplice, editSplice, insertionStyle, insertStyled, mapOffsetThroughEdit, spliceAtCaret, styledAt, toggleBold } from "./bold";
 
 describe("bold runs", () => {
   it("toggles bold on, merges adjacent runs, and toggles back off", () => {
@@ -96,7 +96,7 @@ describe("typing takes the style before the caret (Ryan, 2026-12-14: the macOS t
   });
 
   it("insertionStyle reads the rule at a collapsed caret, the same answer as the edit gives, at every caret of every run layout", () => {
-    const TEXTS = ["", "a", "ab", "abc", "a\u{1F600}b", "\u{1F600}\u{1F680}"];
+    const TEXTS = ["", "a", "ab", "abc", "aab", "a a", "a\u{1F600}b", "\u{1F600}\u{1F680}", "\u{1F600}\u{1F600}"];
     for (const t of TEXTS) {
       // Every run layout over t: each unit in or out.
       for (let mask = 0; mask < 1 << t.length; mask++) {
@@ -104,14 +104,32 @@ describe("typing takes the style before the caret (Ryan, 2026-12-14: the macOS t
         for (let i = 0; i < t.length; i++) if (mask & (1 << i)) ranges.push(i, 1);
         for (let at = 0; at <= t.length; at++) {
           if (at > 0 && at < t.length && t.charCodeAt(at - 1) >= 0xd800 && t.charCodeAt(at - 1) <= 0xdbff) continue;
-          const next = t.slice(0, at) + "Z" + t.slice(at);
-          const got = adjustRangesForEdit(ranges, t, next);
-          const zMarked = got.some((v, k) => k % 2 === 0 && v <= at && at < v + got[k + 1]);
-          // Where the greedy diff reads the insertion elsewhere (a "Z" never repeats here), the two still agree.
-          expect(insertionStyle(ranges, t.length, at), `${JSON.stringify(t)} ${JSON.stringify(ranges)} at ${at}`).toBe(zMarked);
+          // A character that appears nowhere, and every character of the text itself — so the one typed is also
+          // the one after the caret, where the greedy diff alone reads it typed further on (8.1's review).
+          for (const c of new Set(["Z", ...t])) {
+            const next = t.slice(0, at) + c + t.slice(at);
+            const got = adjustRangesAt(ranges, t, next, { caret: at + c.length });
+            const typed = [...Array(c.length).keys()].map((k) => styledAt(got, at + k));
+            const where = `${JSON.stringify(t)} ${JSON.stringify(ranges)} ${JSON.stringify(c)} at ${at}`;
+            expect(typed, where).toEqual(typed.map(() => insertionStyle(ranges, t.length, at)));
+            // The rest of the text keeps its own style, moved past what went in.
+            for (let i = 0; i < t.length; i++) expect(styledAt(got, i < at ? i : i + c.length), `${where}: unit ${i}`).toBe(styledAt(ranges, i));
+          }
         }
       }
     }
+  });
+
+  it("adjustRangesForSplice: a known splice, the inserted span by the typing rule", () => {
+    // A pure insertion at the end of "Phase 1" bold, mid-text: bold.
+    expect(adjustRangesForSplice([0, 7], 15, 7, 7, 1)).toEqual([0, 8]);
+    // A replacement of [2, 6) of "Ship it" ("ip i", its first character bold) by one unit: bold.
+    expect(adjustRangesForSplice([0, 4], 7, 2, 6, 1)).toEqual([0, 3]);
+    // A deletion: the run closes up.
+    expect(adjustRangesForSplice([1, 3], 5, 2, 3, 0)).toEqual([1, 2]);
+    // No runs: the same array back.
+    const none: number[] = [];
+    expect(adjustRangesForSplice(none, 5, 1, 1, 3)).toBe(none);
   });
 
   it("insertStyled gives an insertion at a caret the value asked for, the rest moved with the text", () => {
@@ -231,5 +249,67 @@ describe("mapOffsetThroughEdit (the mobile selection carry, design-p12 §4.6)", 
     // compares a style rule with a selection; mid-row the two still meet on the boundary.)
     const [lo, hi] = carry(2, 4, "x \u{1F600}yo", "x \u{1F680}\u{1F600}yo");
     expect([lo, hi - lo]).toEqual(adjustRangesForEdit([2, 2], "x \u{1F600}yo", "x \u{1F680}\u{1F600}yo"));
+  });
+});
+
+describe("an edit read where it was made (adjustRangesAt, spliceAtCaret — 8.1's review)", () => {
+  it("a key typed at the end of a styled word that a SPACE follows takes the word's style, not the space's", () => {
+    // "Phase 1 — Build", "Phase 1" bold, " " typed at 7: the greedy diff reads it after the space (at 8) and gives
+    // it the space's plain style; read at the caret it is the word's.
+    expect(adjustRangesForEdit([0, 7], "Phase 1 — Build", "Phase 1  — Build")).toEqual([0, 7]);
+    expect(adjustRangesAt([0, 7], "Phase 1 — Build", "Phase 1  — Build", { caret: 8 })).toEqual([0, 8]);
+    // …and "a" after it inherits the bold space.
+    expect(adjustRangesAt([0, 8], "Phase 1  — Build", "Phase 1 a — Build", { caret: 9 })).toEqual([0, 9]);
+  });
+
+  it("the review's cases, key by key: \"Deploy\" bold + \" staging\", \"Note:\" underlined + \" also\", and the reverse", () => {
+    const typeAt = (ranges: number[], text: string, at: number, keys: string) => {
+      for (const k of keys) {
+        const next = text.slice(0, at) + k + text.slice(at);
+        ranges = adjustRangesAt(ranges, text, next, { caret: at + k.length });
+        text = next;
+        at += k.length;
+      }
+      return { text, ranges };
+    };
+    expect(typeAt([0, 6], "Deploy to prod", 6, " staging")).toEqual({ text: "Deploy staging to prod", ranges: [0, 14] });
+    expect(typeAt([0, 5], "Note: call Sam", 5, " also")).toEqual({ text: "Note: also call Sam", ranges: [0, 10] });
+    // A plain word followed by a bold " Bold": " x" typed after "plain" stays plain (the greedy diff made it bold).
+    expect(typeAt([5, 5], "plain Bold", 5, " x")).toEqual({ text: "plain x Bold", ranges: [7, 5] });
+    // The greedy diff alone, for the record: each came out the other way.
+    expect(adjustRangesForEdit([0, 6], "Deploy to prod", "Deploy  to prod")).toEqual([0, 6]);
+    expect(adjustRangesForEdit([5, 5], "plain Bold", "plain  Bold")).toEqual([5, 6]);
+  });
+
+  it("a deletion is read at the caret too: the character removed is the one the caret was after", () => {
+    // "aab", the second "a" bold; the FIRST "a" Backspaced (the caret left at 0): the bold "a" stays bold. The
+    // greedy diff reads the second one gone.
+    expect(adjustRangesAt([1, 1], "aab", "ab", { caret: 0 })).toEqual([0, 1]);
+    expect(adjustRangesForEdit([1, 1], "aab", "ab")).toEqual([]);
+    // The second "a" removed (the caret at 1): gone with it.
+    expect(adjustRangesAt([1, 1], "aab", "ab", { caret: 1 })).toEqual([]);
+  });
+
+  it("an edit the caret does not explain — a replacement, a caret elsewhere, no caret, a split surrogate pair — is the greedy one splice", () => {
+    expect(spliceAtCaret("abcdef", "abXYZef", 5)).toEqual({ from: 2, to: 4, insLen: 3 });
+    // An insertion the caret is not at the end of.
+    expect(spliceAtCaret("Ship it", "Ship it now", 3)).toEqual(spliceAtCaret("Ship it", "Ship it now", null));
+    expect(spliceAtCaret("Ship it", "Ship it now", null)).toEqual({ from: 7, to: 7, insLen: 4 });
+    // A caret that would read the insertion one unit inside an emoji (a "Y" between 😀's two halves): the diff's
+    // code-point reading instead, the whole emoji replaced.
+    expect(spliceAtCaret("x\u{1F600}", "x\uD83DY\uDE00", 3)).toEqual({ from: 1, to: 3, insLen: 3 });
+    // An emoji typed before another, the caret after it: at the boundary.
+    expect(spliceAtCaret("x\u{1F600}", "x\u{1F601}\u{1F600}", 3)).toEqual({ from: 1, to: 1, insLen: 2 });
+    // The same text: an empty splice.
+    expect(adjustRangesAt([0, 2], "ab", "ab", { caret: 1 })).toEqual([0, 2]);
+  });
+
+  it("an exact splice: a paste over a selection takes the first replaced character's style for all of it", () => {
+    // "abd" bold [0, 1] wholly replaced by "abc": the greedy diff keeps "ab" char by char; the splice gives all
+    // three the first replaced character's bold.
+    expect(adjustRangesForEdit([0, 1], "abd", "abc")).toEqual([0, 1]);
+    expect(adjustRangesAt([0, 1], "abd", "abc", { from: 0, to: 3 })).toEqual([0, 3]);
+    // A splice that does not match the texts falls back to the diff.
+    expect(adjustRangesAt([0, 1], "abd", "abc", { from: 1, to: 1 })).toEqual(adjustRangesForEdit([0, 1], "abd", "abc"));
   });
 });

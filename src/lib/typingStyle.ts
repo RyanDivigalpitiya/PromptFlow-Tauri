@@ -108,8 +108,9 @@ export function toggleAtCaret(
 
 /** Every edit's style runs, as RowEditor carries them: the pending value consumed (applied to the span
  * the edit inserted at its caret, `carryWithPending`), bold through D6's start bold (`boldAcrossEdit`),
- * italic and underline through `carry` — the edit's usual adjustment, or a wrap's own two-splice one. The
- * pending value is always gone after an edit. */
+ * italic and underline through `carry` — the edit's usual adjustment (RowEditor's: `adjustRangesAt`, the
+ * edit read where it was made; the default here, with no place to read, the greedy diff's), or a wrap's own
+ * (`wrapRuns`). The pending value is always gone after an edit. */
 export function runsAcrossEdit(
   state: { pending: PendingTyping | null; startBold: StartBold },
   runs: StyleRuns,

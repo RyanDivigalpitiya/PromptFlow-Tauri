@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { adjustRangesForEdit } from "./bold";
 import { carryLabelSelection, firstLineEnd, hasBreak, labelAdoption, labelInput, labelSplice, oneLine, type LabelModel } from "./trackerLabel";
+import { trackerLabelOf } from "./trackerPane";
 
 // A tracker label's edit (the Project Tracker plan's D14, steps 4.1 and 4.2): the first line spliced into the
 // node's whole text with the rest kept byte for byte, the three run arrays carried through the splice, a
@@ -55,6 +56,25 @@ describe("labelSplice (D14: the first line spliced, the rest kept)", () => {
       expect(s.italic).toEqual(adjustRangesForEdit(m.italic, m.text, whole));
       expect(s.underline).toEqual(adjustRangesForEdit(m.underline, m.text, whole));
     }
+  });
+
+  it("reads an edit where the label's editor says it was made, as the outliner's does (8.1's review)", () => {
+    // "Deploy to prod" with "Deploy" bold, a second line underlined: " staging" typed at 6, key by key, the caret
+    // after each key — bold through, the second line's run moved on.
+    let m = model("Deploy to prod\nnext", [0, 6], [], [15, 4]);
+    let at = 6;
+    for (const k of " staging") {
+      const first = trackerLabelOf(m.text);
+      m = labelSplice(m, first.slice(0, at) + k + first.slice(at), { caret: at + 1 });
+      at += 1;
+    }
+    expect(m.text).toBe("Deploy staging to prod\nnext");
+    expect(m.bold).toEqual([0, 14]);
+    expect(m.underline).toEqual([23, 4]);
+    // The greedy diff alone (no place) reads the first space after the existing one: plain.
+    expect(labelSplice(model("Deploy to prod", [0, 6], [], []), "Deploy  to prod").bold).toEqual([0, 6]);
+    // A paste over a selection, the span it replaced given: the first replaced character's style for all of it.
+    expect(labelSplice(model("abd", [0, 1], [], []), "abc", { from: 0, to: 3 }).bold).toEqual([0, 3]);
   });
 
   it("never moves a run of the rest, or its text, whatever the first-line edit (seeded sweep)", () => {

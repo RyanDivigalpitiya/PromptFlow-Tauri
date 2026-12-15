@@ -1,7 +1,7 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useSyncExternalStore } from "react";
 import type React from "react";
 import { api } from "../lib/api";
-import { mapOffsetThroughEdit } from "../lib/bold";
+import { mapOffsetThroughEdit, type EditPlace } from "../lib/bold";
 import { selectionOffsets, selectionPoints, serializeEditor, setSelectionOffsets, setSelectionPoints } from "../lib/caret";
 import { deleteClaimFor, editableDeleteRange, placeCaretAfterDelete } from "../lib/editKeys";
 import { useEditCommandClaims, type EditClaimOps } from "../lib/mobileInput";
@@ -340,10 +340,10 @@ export const TrackerLabel = memo(function TrackerLabel({ id, text, className, el
   }, [id]);
 
   /** Send the label's text as the node's whole text: the first line spliced, the rest and its runs kept. */
-  const commitFirst = (nextFirst: string) => {
+  const commitFirst = (nextFirst: string, place: EditPlace) => {
     const m = model.current;
     if (!m) return;
-    const n = labelSplice(m, nextFirst);
+    const n = labelSplice(m, nextFirst, place);
     if (n === m) return;
     model.current = n;
     pending.current.push(n.text);
@@ -370,7 +370,9 @@ export const TrackerLabel = memo(function TrackerLabel({ id, text, className, el
       if (sel) setSelectionOffsets(el, mapOffsetThroughEdit(sel.end, raw, next, "end"));
     }
     noteSelection();
-    commitFirst(next);
+    // Read at the caret the input left (8.1's review: a key typed after a bold word that a space follows).
+    const caret = document.activeElement === el ? selectionOffsets(el) : null;
+    commitFirst(next, { caret: caret ? caret.end : null });
   };
 
   /** Put `ins` in place of the selection, as one edit of the model (a paste, a cut's removal). */
@@ -384,7 +386,7 @@ export const TrackerLabel = memo(function TrackerLabel({ id, text, className, el
     el.textContent = next;
     setSelectionOffsets(el, sel.start + ins.length);
     revealCaret(el);
-    commitFirst(next);
+    commitFirst(next, { from: sel.start, to: sel.end });
   };
 
   // iOS: the keyless edits (WebKit's own undo and redo, the keyboard's Return, a dictated newline, the edit
@@ -440,7 +442,7 @@ export const TrackerLabel = memo(function TrackerLabel({ id, text, className, el
     setSelectionOffsets(el, r.from);
     placeCaretAfterDelete(el, next, r.from);
     revealCaret(el);
-    commitFirst(next);
+    commitFirst(next, { from: r.from, to: r.to });
   };
 
   return (

@@ -263,8 +263,12 @@ body {
 /* The pane dragged shut (step 8.1, Ryan: "draggable all the way to the top so i can completely hide the top
    pane"; a stored height of 0, `.tracker-collapsed`, App.tsx and TrackerSplit's drag): its row is 0px, and its
    own padding would otherwise hold it open over the divider and the outline, so it drops its block padding (an
-   exemption from equal padding: it draws nothing) and is hidden; only the divider stays, to drag it open
-   again. Presentation Mode still shows the tracker (`:not(.presenting)`). */
+   exemption from equal padding: it draws nothing) and clips to nothing; only the divider stays, to drag it open
+   again. `visibility: hidden` hides the pane's own box only — its project rows set `visibility: visible` for
+   Presentation Mode (ProjectTracker.css `.pm-prow`, `.pm-prowclip`) — so the clip is what keeps them from
+   painting, and the pane's `inert` (ProjectTracker.tsx, set with this class) what keeps them from focus,
+   presses and the accessibility tree (8.1's review). Presentation Mode still shows the tracker
+   (`:not(.presenting)`). */
 .app-body.tracker-collapsed:not(.presenting) > .tracker-pane {
   padding-block: 0;
   overflow: hidden;

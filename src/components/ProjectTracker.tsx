@@ -300,6 +300,11 @@ export const ProjectTracker = memo(function ProjectTracker() {
         aria-label="Project Tracker"
         style={{ fontSize: font }}
         onMouseDown={keepCaret}
+        // Dragged shut (step 8.1; a stored 0, `.tracker-collapsed`), and not presenting: out of reach. Its rows
+        // keep `visibility: visible` for Presentation Mode (ProjectTracker.css `.pm-prow`), so only `inert`
+        // keeps their labels and buttons from focus, presses and the accessibility tree (8.1's review).
+        // TrackerSplit's drag sets it with the class as it draws the pane shut or open.
+        inert={view.paneHeight === 0 && !present}
       >
         {present ? (
           <div className="pm-top">
@@ -376,7 +381,11 @@ function contentHeight(el: HTMLElement): number {
  * Dragged above the pane's 64 px open floor the pane snaps SHUT (step 8.1, Ryan's ask: `dragPaneHeight`
  * gives 0): a `0px` row and `.tracker-collapsed` on `.app-body`, toggled here on every move, on the
  * release and on every abort (put back from what React drew), as App.tsx sets it from a stored 0 — the
- * pane hidden, only this divider left, right under the TopBar, whose drag opens it again past the floor.
+ * pane clipped to nothing and `inert` (ProjectTracker sets that from the stored 0 too), only this divider
+ * left, right under the TopBar, whose drag opens it again past the floor. Drawn shut, it ends a label
+ * edit in the pane (8.1's review): the handle's prevented mousedown kept that label's focus, and its keys
+ * would have renamed a node nobody could see. Shut, the handle's band keeps only its part at and below the
+ * line (ProjectTracker.css), so it never takes a TopBar button's press.
  */
 const TrackerSplit = memo(function TrackerSplit({ paneRef, font, present }: { paneRef: React.RefObject<HTMLElement | null>; font: string; present: boolean }) {
   const splitRef = useRef<HTMLDivElement>(null);
@@ -418,19 +427,27 @@ const TrackerSplit = memo(function TrackerSplit({ paneRef, font, present }: { pa
       // the next compat-only press on the handle is never swallowed (the Focus Pane grip's rule).
       if (token !== undefined) window.setTimeout(() => mark.current.clear(token), BELT_MS);
     };
+    /** The pane drawn shut or open: the class App.tsx sets from a stored 0, and the pane's `inert`, which
+     * ProjectTracker sets from it — and drawn shut, any label edit in the pane ended (its blur ends it). */
+    const drawShut = (shut: boolean) => {
+      body.classList.toggle("tracker-collapsed", shut);
+      pane.inert = shut;
+      const active = document.activeElement;
+      if (shut && active instanceof HTMLElement && pane.contains(active)) active.blur();
+    };
     const abort = () => {
       finish();
       // Not once the pane is gone: React has taken the row off `.app-body` with it.
       if (body.classList.contains("with-tracker")) {
         body.style.setProperty("--tracker-row", rendered);
-        body.classList.toggle("tracker-collapsed", rendered === "0px");
+        drawShut(rendered === "0px");
       }
     };
     end = trackPress(src, {
       move: (ev) => {
         const h = heightAt(ev);
         body.style.setProperty("--tracker-row", trackerRowSize(h));
-        body.classList.toggle("tracker-collapsed", h === 0);
+        drawShut(h === 0);
       },
       up: (ev) => {
         if (!paneDragCommits(ev.clientY - startY, touch ? SLOP_PX : 0)) {
@@ -439,7 +456,7 @@ const TrackerSplit = memo(function TrackerSplit({ paneRef, font, present }: { pa
         }
         const h = heightAt(ev);
         body.style.setProperty("--tracker-row", trackerRowSize(h));
-        body.classList.toggle("tracker-collapsed", h === 0);
+        drawShut(h === 0);
         finish();
         editView((v) => setPaneHeight(v, h));
         if (touch) eatGripCompat({ x: startX, y: startY }, { x: ev.clientX, y: ev.clientY });

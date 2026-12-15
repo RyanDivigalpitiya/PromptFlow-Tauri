@@ -938,6 +938,22 @@
   opacity: 1;
 }
 
+/* The pane dragged shut (step 8.1, `.tracker-collapsed`): the line sits on the TopBar's bottom edge, so the half of
+   the band that lay over the pane's foot would lie over the TopBar, taking its buttons' presses (at larger text
+   sizes on the desktop, at the default one in a narrower iPad window) and the desktop's window-drag strip (8.1's
+   review). There is no foot to reach: the band keeps only its part at and below the line — 8 / 14 em on the
+   desktop, 22 / 14 em on the iPad — the outline losing to it no more than to an open divider; the grip, centred in
+   the band, sits just under the line. */
+.app-body.tracker-collapsed .tracker-splithit {
+  top: 0;
+  height: calc(8em / 14);
+}
+
+:root[data-platform="mobile"] .app-body.tracker-collapsed .tracker-splithit {
+  top: 0;
+  height: calc(22em / 14);
+}
+
 /* The title row as one control under a finger (step 5.5, D19): its hit band is the caret's 44 / 14 em — an invisible
    cell 7 / 14 em above and below the 30 / 14 em row, as far as the caret above already reaches — so a tap anywhere
    along that band, right across the block, folds the project, while what is drawn and the layout stay as they are.

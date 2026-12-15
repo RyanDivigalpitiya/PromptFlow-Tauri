@@ -1,3 +1,5 @@
+import { adjustRangesForSplice, insertStyled, styledAt } from "./bold";
+
 /** Wrap-selection (the SwiftUI app's `EditorWrap`, shared by both editors there):
  * typing a delimiter while a non-empty selection exists WRAPS it (`word` → `(word)`)
  * instead of replacing; re-pressing the SAME delimiter over an already-wrapped
@@ -47,8 +49,8 @@ export interface WrapResult {
   selStart: number;
   selEnd: number;
   /** The text after ONLY the later-position edit — every wrap/unwrap is TWO
-   * single-character splices, and style-run adjustment (adjustRangesForEdit)
-   * models exactly one splice per step; adjust old→mid, then mid→text. */
+   * single-character splices (old→mid, then mid→text); the style runs follow them
+   * through `wrapRuns`, which places both where the action makes them. */
   mid: string;
 }
 
@@ -90,5 +92,27 @@ export function applyWrap(
         mid,
       };
     }
+  }
+}
+
+/**
+ * One style's runs (bold, italic or underline) across `applyWrap` of [selStart, selEnd) in a text `len`
+ * units long — the action's two single-character splices placed where it makes them, never read back by a
+ * diff. A wrap's two delimiters BOTH take the style of the FIRST selected character, as text typed over a
+ * selection does (`adjustRangesForSplice`): a bold word wrapped mid-sentence is bold delimiters and all, a
+ * plain one plain, and the selected text keeps its own runs. (Under the per-key typing rule each delimiter
+ * took the character before it, so a bold word's "(" came out plain and its ")" bold — 8.1's review; before
+ * 8.1 both were plain.) An unwrap removes its two delimiters and moves the rest with its text.
+ */
+export function wrapRuns(ranges: number[], len: number, action: WrapAction, selStart: number, selEnd: number): number[] {
+  switch (action.type) {
+    case "wrap": {
+      const value = styledAt(ranges, selStart);
+      return insertStyled(insertStyled(ranges, len, selEnd, 1, value), len + 1, selStart, 1, value);
+    }
+    case "unwrapSurrounding":
+      return adjustRangesForSplice(adjustRangesForSplice(ranges, len, selEnd, selEnd + 1, 0), len - 1, selStart - 1, selStart, 0);
+    case "unwrapInclusive":
+      return adjustRangesForSplice(adjustRangesForSplice(ranges, len, selEnd - 1, selEnd, 0), len - 1, selStart, selStart + 1, 0);
   }
 }

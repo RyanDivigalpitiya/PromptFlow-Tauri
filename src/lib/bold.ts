@@ -101,7 +101,12 @@ function typedMark(marks: boolean[], p: number, replaced: boolean): boolean {
  * very start of the text, with nothing before the caret, the first character's (`typedMark`). (It
  * used to join a run only when typed strictly INSIDE it, so text typed at a run's end — a whole bold
  * phase title, left and come back to — came out plain.) A collapsed-caret ⌘B / ⌘I / ⌘U overrides it
- * for the next text typed there (`lib/typingStyle.ts`, RowEditor's pending typing style). */
+ * for the next text typed there (`lib/typingStyle.ts`, RowEditor's pending typing style).
+ *
+ * This reads the edit by the greedy diff alone, which cannot see the caret: text that repeats what follows
+ * the caret is read as typed further on (a space typed after a bold word that a space follows lands after
+ * that space, and takes its style). The live editors know where each edit was made and carry their runs
+ * through `adjustRangesAt` instead (8.1's review); this stays the rule for an edit with no place to read. */
 export function adjustRangesForEdit(
   ranges: number[],
   oldText: string,
@@ -109,19 +114,91 @@ export function adjustRangesForEdit(
 ): number[] {
   if (ranges.length === 0) return ranges;
   if (oldText === newText) return ranges;
-  const oldLen = oldText.length;
-  const { p, s, insertedLen } = editSplice(oldText, newText);
+  const { p, e, insertedLen } = editSplice(oldText, newText);
+  return adjustRangesForSplice(ranges, oldText.length, p, e, insertedLen);
+}
+
+/** Style marks across ONE known splice of a text `oldLen` units long: old [from, to) became `insLen` new
+ * units at `from`. The inserted span takes the typing rule's style (`typedMark`: over a selection the first
+ * replaced character's, else the one's before `from`, at offset 0 the first character's); the rest moves
+ * with its text. `adjustRangesForEdit` is this over the greedy diff's splice; `adjustRangesAt` over the
+ * splice an edit's maker knows. */
+export function adjustRangesForSplice(ranges: number[], oldLen: number, from: number, to: number, insLen: number): number[] {
+  if (ranges.length === 0) return ranges;
+  const lo = Math.max(0, Math.min(from, oldLen));
+  const hi = Math.max(lo, Math.min(to, oldLen));
   const marks = toMarks(ranges, oldLen);
-  const before = marks.slice(0, p);
-  const after = s > 0 ? marks.slice(oldLen - s) : [];
-  const inherit = insertedLen > 0 && typedMark(marks, p, oldLen - p - s > 0);
-  const inserted = new Array<boolean>(insertedLen).fill(inherit);
-  return toRanges([...before, ...inserted, ...after]);
+  const inherit = insLen > 0 && typedMark(marks, lo, hi > lo);
+  return toRanges([...marks.slice(0, lo), ...new Array<boolean>(Math.max(0, insLen)).fill(inherit), ...marks.slice(hi)]);
+}
+
+/** Where an edit was made, as its maker knows it: the CARET after it (`spliceAtCaret` reads the edit there
+ * when it is a pure insertion ending at the caret or a pure deletion starting at it — a typed key, a paste,
+ * an IME commit, dictation, a Backspace; null when there is no caret to read), or the exact splice a model
+ * edit made, old [from, to) replaced by what the new text holds there (a paste, a typed key or a delete the
+ * editor splices itself). */
+export type EditPlace = { readonly caret: number | null } | { readonly from: number; readonly to: number };
+
+/** The one splice `oldText` → `newText` made, read at the CARET after it where the caret can tell it: a pure
+ * insertion whose text ENDS at `caret` (what typing, a paste, an IME commit or dictation leaves — the caret
+ * after what went in) is that insertion, and a pure deletion STARTING at `caret` (a Backspace, a forward
+ * Delete, a cut) is that deletion, wherever the greedy diff would put either. Any other edit (a replacement,
+ * a substitution, two places at once), a caret the edit does not end at, a caret inside a surrogate pair, or
+ * no caret is the greedy one splice (`editSplice`). The greedy diff alone misplaces an edit whose text
+ * repeats what is next to it: a space typed at the end of a bold word followed by a space reads as one typed
+ * AFTER that space, so it took the plain space's style, and every key after it inherited plain (8.1's
+ * review: "Deploy" bold + " staging" before " to prod" came out plain). */
+export function spliceAtCaret(oldText: string, newText: string, caret: number | null): { from: number; to: number; insLen: number } {
+  const oldLen = oldText.length;
+  const newLen = newText.length;
+  if (caret !== null && oldText !== newText) {
+    const splits = (t: string, i: number) => i > 0 && i < t.length && isHigh(t.charCodeAt(i - 1)) && isLow(t.charCodeAt(i));
+    if (newLen > oldLen) {
+      const len = newLen - oldLen;
+      const at = caret - len;
+      if (at >= 0 && at <= oldLen && !splits(oldText, at) && newText.slice(0, at) === oldText.slice(0, at) && newText.slice(caret) === oldText.slice(at)) {
+        return { from: at, to: at, insLen: len };
+      }
+    } else if (newLen < oldLen) {
+      const len = oldLen - newLen;
+      if (caret >= 0 && caret <= newLen && !splits(oldText, caret) && !splits(oldText, caret + len) && newText.slice(0, caret) === oldText.slice(0, caret) && newText.slice(caret) === oldText.slice(caret + len)) {
+        return { from: caret, to: caret + len, insLen: 0 };
+      }
+    }
+  }
+  const { p, e, insertedLen } = editSplice(oldText, newText);
+  return { from: p, to: e, insLen: insertedLen };
+}
+
+/** Style marks across an edit read where its maker says it was made (`EditPlace`): at the caret after it
+ * (`spliceAtCaret`), or at the exact splice a model edit made — checked against the two texts, and read by
+ * the greedy diff should it not match them. The typing rule is `adjustRangesForSplice`'s. RowEditor carries
+ * every edit's runs through this, and the tracker's label editor too (`labelSplice`). */
+export function adjustRangesAt(ranges: number[], oldText: string, newText: string, place: EditPlace): number[] {
+  if (ranges.length === 0 || oldText === newText) return ranges;
+  const oldLen = oldText.length;
+  if ("from" in place) {
+    const from = Math.max(0, Math.min(place.from, oldLen));
+    const to = Math.max(from, Math.min(place.to, oldLen));
+    const insLen = newText.length - oldLen + (to - from);
+    if (insLen >= 0 && newText.slice(0, from) === oldText.slice(0, from) && newText.slice(from + insLen) === oldText.slice(to)) {
+      return adjustRangesForSplice(ranges, oldLen, from, to, insLen);
+    }
+    return adjustRangesForEdit(ranges, oldText, newText);
+  }
+  const s = spliceAtCaret(oldText, newText, place.caret);
+  return adjustRangesForSplice(ranges, oldLen, s.from, s.to, s.insLen);
+}
+
+/** Whether the character at `i` carries the style of `ranges`. */
+export function styledAt(ranges: number[], i: number): boolean {
+  for (let k = 0; k + 1 < ranges.length; k += 2) if (ranges[k] <= i && i < ranges[k] + ranges[k + 1]) return true;
+  return false;
 }
 
 /** Whether a character typed at a collapsed caret `at` of a text `textLen` units long takes the style
- * of `ranges` — `adjustRangesForEdit`'s rule for a pure insertion there, read without an edit (what a
- * collapsed-caret ⌘B flips, `lib/typingStyle.ts`). */
+ * of `ranges` — the rule for a pure insertion there (`adjustRangesForSplice`, and `adjustRangesAt` for a
+ * key typed there), read without an edit (what a collapsed-caret ⌘B flips, `lib/typingStyle.ts`). */
 export function insertionStyle(ranges: number[], textLen: number, at: number): boolean {
   if (ranges.length === 0 || textLen <= 0) return false;
   return typedMark(toMarks(ranges, textLen), Math.max(0, Math.min(at, textLen)), false);

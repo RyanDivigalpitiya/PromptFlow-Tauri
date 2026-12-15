@@ -9,7 +9,8 @@ import { adjustRangesForEdit } from "./bold";
  * The editor carries one of three states through a focus session (RowEditor's `startBold` ref):
  *
  * - `armed`, where every session starts: the next edit that puts text into an EMPTY row starts bold
- *   when the row is tracked; any other edit is the editor's usual one (`adjustRangesForEdit`).
+ *   when the row is tracked; any other edit is the editor's usual one (`carry`: RowEditor's
+ *   `adjustRangesAt`, the edit read where it was made).
  * - `held`: the text went in bold, and while the user goes on editing it stays bold END TO END. Since
  *   the editor's own rule became the macOS one (`adjustRangesForEdit`, Ryan's 2026-12-14 change: a
  *   character typed takes the style of the one before the caret, at offset 0 of the first, over a

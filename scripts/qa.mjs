@@ -9433,6 +9433,9 @@ for (const [name, pg] of [["desktop", dp], ["mobile", kbm]]) {
   for (const which of ["bold", "italic", "underline", "collapsed"]) styleRuns[`${name}:${which}`] = await styleCase(pg, which, ++n);
 }
 const styleOk = (r, which) => {
+  // On a collapsed caret ⌘B toggles nothing, so since 8.1's review it sends nothing either (it used to send the
+  // text and its runs unchanged: an undo step and a sync push for nothing); it sets the pending typing style.
+  if (which === "collapsed") return !!r && r.prevented === true && r.sets === 0 && JSON.stringify(r.sel) === "[3,3]";
   if (!r || r.prevented !== true || !r.last || r.last.text !== "hello world") return false;
   const want = { bold: [], italic: [], underline: [] };
   if (which !== "collapsed") want[which] = [0, 5];
@@ -9447,7 +9450,7 @@ const styleChecks = [];
 for (const name of ["desktop", "mobile"]) {
   for (const which of ["bold", "italic", "underline"])
     styleChecks.push([`19a: ${name} — ⌘${which[0].toUpperCase()} over [0,5] in a row is prevented; the last set_text has ${which} [0,5] and the other two []; the selection stays [0,5]; the run paints it`, styleOk(styleRuns[`${name}:${which}`], which)]);
-  styleChecks.push([`19a: ${name} — ⌘B on a collapsed caret is prevented and leaves the three range arrays [] [] []`, styleOk(styleRuns[`${name}:collapsed`], "collapsed")]);
+  styleChecks.push([`19a: ${name} — ⌘B on a collapsed caret is prevented and sends no set_text (${styleRuns[`${name}:collapsed`]?.sets} sent; 8.1's review: it changes no text and no run), the caret kept at ${JSON.stringify(styleRuns[`${name}:collapsed`]?.sel)}`, styleOk(styleRuns[`${name}:collapsed`], "collapsed")]);
 }
 
 // ---- 20. Editing keys and shortcuts, the desktop page's truth (Phase 3) -------------------------
@@ -23255,7 +23258,7 @@ const trackerPane = await (async () => {
           cls: body.className,
           collapsed: body.classList.contains("tracker-collapsed"),
           row: body.style.getPropertyValue("--tracker-row"),
-          pane: { h: q(pr.height), y: q(pr.top), vis: ps.visibility, padT: ps.paddingTop, padB: ps.paddingBottom, overflow: ps.overflowY },
+          pane: { h: q(pr.height), y: q(pr.top), vis: ps.visibility, padT: ps.paddingTop, padB: ps.paddingBottom, overflow: ps.overflowY, inert: pane.inert },
           split: { y: q(sr.top), h: q(sr.height), x: q(sr.left), w: q(sr.width), cx: q(sr.left + sr.width / 2) },
           outline: { y: q(or.top), h: q(or.height) },
           body: { y: q(br.top), h: q(br.height) },
@@ -23267,6 +23270,40 @@ const trackerPane = await (async () => {
           names: [...document.querySelectorAll(".tracker-project")].map((p) => p.dataset.projectId),
         };
       });
+    /** Every pixel row of every TopBar button, at its centre column: the rows whose press lands outside the button
+     * (8.1's review: the shut divider's band reached up over the TopBar); the TopBar's own strip along its bottom
+     * 12 px across the main column (the desktop's window-drag region) that hit-tests into the band; and the band
+     * reachable at the line and `below` px under it. Each probe is at a WHOLE pixel, the top of its row: this
+     * WebKit's elementFromPoint at any y more than 1/64 px past a whole pixel reads the element that starts at the
+     * next one (measured: an element ending at 44 over one starting there answers y 43 and 43.015 itself, 43.02
+     * and 43.5 the one below), so a half-pixel probe of a button's last row read the row below it; a row the
+     * button covers only in part (its fractional top or bottom) is not probed. */
+    const topbarRowsOf = (pg, below) =>
+      pg.evaluate((below) => {
+        const top = document.querySelector(".topbar");
+        const tb = top.getBoundingClientRect();
+        const split = document.querySelector(".tracker-split").getBoundingClientRect();
+        const buttons = [...top.querySelectorAll("button")].filter((bt) => bt.getBoundingClientRect().width > 0 && getComputedStyle(bt).visibility !== "hidden");
+        const lost = [];
+        let rows = 0;
+        for (const bt of buttons) {
+          const r = bt.getBoundingClientRect();
+          const x = r.left + r.width / 2;
+          let n = 0;
+          let band = 0;
+          for (let y = Math.ceil(r.top); y + 1 <= r.bottom; y += 1) {
+            rows++;
+            const hit = document.elementFromPoint(x, y);
+            if (!hit || !bt.contains(hit)) n++;
+            if (hit?.closest(".tracker-splithit")) band++;
+          }
+          if (n) lost.push([bt.getAttribute("aria-label") ?? bt.className, n, band]);
+        }
+        let strip = 0;
+        for (const fx of [0.05, 0.3, 0.5, 0.7, 0.95]) for (let y = Math.round(tb.bottom) - 12; y < tb.bottom; y += 1) if (document.elementFromPoint(split.left + split.width * fx, y)?.closest(".tracker-splithit")) strip++;
+        const hitAt = (y) => !!document.elementFromPoint(split.left + split.width / 2, y)?.closest(".tracker-splithit");
+        return { buttons: buttons.length, rows, lost, strip, band: [hitAt(Math.round(split.top)), hitAt(Math.round(split.top) + below)], line: Math.round(split.top * 100) / 100, topB: Math.round(tb.bottom * 100) / 100 };
+      }, below);
     const d13 = {};
     {
       await parkLow(sp);
@@ -23318,6 +23355,37 @@ const trackerPane = await (async () => {
       await settle(sp);
       d13.afterDownCancel = { view: (await viewOf(sp)).paneHeight, ...(await shutOf(sp)) };
       await parkLow(sp);
+      // (b, 8.1's review) every text size from 14 to the largest, the Focus Pane's sidebar shown and hidden: no
+      // pixel row of any TopBar button and none of the TopBar's strip hit-tests into the shut divider's band, which
+      // is still reachable at the line and 6 px below it. (The band reached 7 / 14 em of the tracker's font up over
+      // the TopBar: from text size 17 the buttons over the main column lost their bottom rows.)
+      d13.sweep = [];
+      for (const open of [true, false]) {
+        for (const size of [14, 17, 20, 23, 26, 32, 40]) {
+          await sp.evaluate(
+            async ({ size, open, WS }) => {
+              const ws = (await window.__PF_APP_IMPORT(WS)).useWindowState.getState();
+              ws.setFont(size);
+              if (ws.focusPaneExpanded !== open) ws.toggleFocusPane();
+            },
+            { size, open, WS },
+          );
+          await settle(sp);
+          await sp.waitForTimeout(300);
+          d13.sweep.push({ size, open, ...(await topbarRowsOf(sp, 6)) });
+        }
+      }
+      await sp.evaluate(
+        async (WS) => {
+          const ws = (await window.__PF_APP_IMPORT(WS)).useWindowState.getState();
+          ws.setFont(14);
+          if (!ws.focusPaneExpanded) ws.toggleFocusPane();
+        },
+        WS,
+      );
+      await settle(sp);
+      await sp.waitForTimeout(300);
+      await parkLow(sp);
     }
     // (f) a relaunch: a new page reads the stored view back — shut; and the default (null) still draws 338.
     {
@@ -23334,7 +23402,7 @@ const trackerPane = await (async () => {
         const [pr, br] = [pane.getBoundingClientRect(), body.getBoundingClientRect()];
         const names = [...document.querySelectorAll(".tracker-project")].filter((p) => p.getBoundingClientRect().height > 0).map((p) => p.dataset.projectId);
         const hit = document.elementFromPoint(br.left + br.width / 2, br.top + 40);
-        return { cls: body.className, pane: { x: q(pr.left), y: q(pr.top), w: q(pr.width), h: q(pr.height) }, body: { x: q(br.left), y: q(br.top), w: q(br.width), h: q(br.height) }, vis: getComputedStyle(pane).visibility, names, hitPane: !!hit?.closest(".tracker-pane") };
+        return { cls: body.className, pane: { x: q(pr.left), y: q(pr.top), w: q(pr.width), h: q(pr.height) }, body: { x: q(br.left), y: q(br.top), w: q(br.width), h: q(br.height) }, vis: getComputedStyle(pane).visibility, inert: pane.inert, names, hitPane: !!hit?.closest(".tracker-pane") };
       });
       await rp.evaluate(async () => (await window.__PF_APP_IMPORT("/src/state/presentation.ts")).leavePresentation());
       await settle(rp);
@@ -23345,19 +23413,66 @@ const trackerPane = await (async () => {
       d13.fresh = { view: (await viewOf(np)).paneHeight, ...(await shutOf(np)) };
       await np.close();
     }
+    // (h, 8.1's review) a label being edited when the divider is dragged shut: the edit ends and the focus leaves the
+    // pane, so keys typed then rename nothing. The project name "Apollo" clicked (edited, a key sends its set_text),
+    // the divider pressed and dragged by the mouse up to y 60 (its mousedown is prevented, which kept the label's
+    // focus), released, and "ZZ" typed: no set_text, nothing focused in the pane, no label edited, the pane inert.
+    {
+      const hp = await deskPage(PANE_NODES, { persist: { tracker: { paneHeight: null } } });
+      await settle(hp);
+      const nameAt = await hp.evaluate(() => {
+        const r = document.querySelector('.tracker-project[data-project-id="pa"] .tracker-pname').getBoundingClientRect();
+        return [r.left + r.width / 2, r.top + r.height / 2];
+      });
+      await hp.mouse.click(...nameAt);
+      await settle(hp);
+      const st = () =>
+        hp.evaluate(() => {
+          const a = document.activeElement;
+          const pane = document.querySelector(".tracker-pane");
+          return { editing: document.querySelectorAll(".tracker-editing").length, inPane: !!(a && pane.contains(a)), active: a?.className ?? null, inert: pane.inert, collapsed: document.querySelector(".app-body").classList.contains("tracker-collapsed") };
+        });
+      const sentFor = (m) => hp.evaluate((m) => window.__PF_QA_CALLS.slice(m).filter((c) => c.cmd === "set_text").map((c) => [c.args.node, c.args.text]), m);
+      d13.label = { before: await st() };
+      let m = await hp.evaluate(() => window.__PF_QA_CALLS.length);
+      await hp.keyboard.type("Q", { delay: 20 });
+      await settle(hp);
+      d13.label.control = await sentFor(m);
+      const band = await hp.evaluate(() => {
+        const r = document.querySelector(".tracker-splithit").getBoundingClientRect();
+        return [r.left + r.width / 2, r.top + r.height / 2];
+      });
+      await hp.mouse.move(...band, { steps: 3 });
+      await hp.mouse.down();
+      await hp.mouse.move(band[0], band[1] - 100, { steps: 3 });
+      await hp.mouse.move(band[0], 60, { steps: 4 });
+      d13.label.mid = await st();
+      await hp.mouse.up();
+      await settle(hp);
+      d13.label.after = { view: (await viewOf(hp)).paneHeight, ...(await st()) };
+      m = await hp.evaluate(() => window.__PF_QA_CALLS.length);
+      await hp.keyboard.type("ZZ", { delay: 20 });
+      await settle(hp);
+      d13.label.typed = await sentFor(m);
+      d13.label.end = await st();
+      await hp.close();
+    }
     log.d13 = d13;
-    const shutOk = (x, view = 0) => x.collapsed && x.row === "0px" && near(x.pane.h, 0) && x.pane.vis === "hidden" && x.pane.padT === "0px" && x.pane.padB === "0px" && near(x.split.y, x.body.y) && near(x.split.y, x.topB) && near(x.split.h, 1) && near(x.outline.y, x.split.y + 1) && near(x.outline.h, x.body.h - 1, 1) && x.paneHits === 0 && x.lost.length === 0 && x.buttons > 0 && (view === undefined || x.view === view);
+    const shutOk = (x, view = 0) => x.collapsed && x.row === "0px" && near(x.pane.h, 0) && x.pane.vis === "hidden" && x.pane.inert === true && x.pane.padT === "0px" && x.pane.padB === "0px" && near(x.split.y, x.body.y) && near(x.split.y, x.topB) && near(x.split.h, 1) && near(x.outline.y, x.split.y + 1) && near(x.outline.h, x.body.h - 1, 1) && x.paneHits === 0 && x.lost.length === 0 && x.buttons > 0 && (view === undefined || x.view === view);
     d13.ok = {
       a: shutOk({ ...d13.shut, view: d13.view }) && d13.drawsNothing && d13.stored.own?.paneHeight === 0 && d13.stored.seed?.paneHeight === 0,
-      b: d13.below.every(Boolean) && d13.hover.gripOp === "1" && sameRgba(d13.hover.line, HAIR),
+      b: d13.below.every(Boolean) && d13.hover.gripOp === "1" && sameRgba(d13.hover.line, HAIR) && d13.sweep.length === 14 && d13.sweep.every((x) => x.buttons > 0 && x.lost.length === 0 && x.strip === 0 && x.band.every(Boolean) && near(x.line, x.topB)),
       c: near(d13.down30.h, 0) && d13.down30.collapsed && near(d13.down63.h, 0) && d13.down63.collapsed && near(d13.down100.h, 100, 0.51) && !d13.down100.collapsed && d13.opened.view === 100 && near(d13.opened.h, 100) && !d13.opened.collapsed && d13.opened.row === d13.opened.want,
       d: near(d13.upCancel.seen.h, 0) && d13.upCancel.seen.collapsed && d13.upCancel.seen.row === "0px" && near(d13.afterUpCancel.h, 100) && d13.afterUpCancel.view === 100 && !d13.afterUpCancel.collapsed && d13.afterUpCancel.row === d13.opened.want && !d13.afterUpCancel.cls.includes("tracker-resizing") &&
         near(d13.upRelease.seen.h, 0) && d13.upRelease.seen.collapsed && shutOk(d13.afterUpRelease, 0),
       e: near(d13.downCancel.seen.h, 120, 0.51) && !d13.downCancel.seen.collapsed && shutOk(d13.afterDownCancel, 0) && !d13.afterDownCancel.cls.includes("tracker-resizing"),
-      f: shutOk(d13.relaunched, 0) && same(d13.relaunched.names, ["pa", "pb"]) && d13.fresh.view === null && !d13.fresh.collapsed && near(d13.fresh.pane.h, 338) && d13.fresh.pane.vis === "visible",
-      g: / presenting/.test(d13.presenting.cls) && d13.presenting.vis === "visible" && near(d13.presenting.pane.y, d13.presenting.body.y) && near(d13.presenting.pane.h, d13.presenting.body.h) && near(d13.presenting.pane.w, d13.presenting.body.w) && same(d13.presenting.names, ["pa", "pb"]) && d13.presenting.hitPane && shutOk(d13.left, 0) && !/ presenting/.test(d13.left.cls),
+      f: shutOk(d13.relaunched, 0) && same(d13.relaunched.names, ["pa", "pb"]) && d13.fresh.view === null && !d13.fresh.collapsed && near(d13.fresh.pane.h, 338) && d13.fresh.pane.vis === "visible" && d13.fresh.pane.inert === false,
+      g: / presenting/.test(d13.presenting.cls) && d13.presenting.vis === "visible" && d13.presenting.inert === false && near(d13.presenting.pane.y, d13.presenting.body.y) && near(d13.presenting.pane.h, d13.presenting.body.h) && near(d13.presenting.pane.w, d13.presenting.body.w) && same(d13.presenting.names, ["pa", "pb"]) && d13.presenting.hitPane && shutOk(d13.left, 0) && !/ presenting/.test(d13.left.cls),
+      h: d13.label.before.editing === 1 && d13.label.before.inPane && d13.label.control.length === 1 && d13.label.control[0][0] === "pa" && d13.label.control[0][1].includes("Q") &&
+        d13.label.mid.collapsed && d13.label.mid.inert && !d13.label.mid.inPane && d13.label.mid.editing === 0 &&
+        d13.label.after.view === 0 && d13.label.after.collapsed && d13.label.after.inert && !d13.label.after.inPane && d13.label.after.editing === 0 && d13.label.typed.length === 0 && d13.label.end.editing === 0 && !d13.label.end.inPane,
     };
-    checks.push([`29 D13 (8.1, Ryan: the divider drags the pane shut): (a) dragged up to y 50 the pane is shut — .app-body${d13.shut.cls.replace(/^app-body/, "")}, its row "${d13.shut.row}", the pane ${d13.shut.pane.h} px, ${d13.shut.pane.vis}, block padding ${d13.shut.pane.padT} / ${d13.shut.pane.padB}; it draws nothing over the divider or the outline (the column's head the same pixels with the pane out of the page: ${d13.drawsNothing}; ${d13.shut.paneHits} of ${d13.shut.points} points round the divider hit it); the divider at y ${d13.shut.split.y}, the TopBar's edge ${d13.shut.topB}, the outline ${d13.shut.outline.h} of a ${d13.shut.body.h} px body; stored ${d13.stored.own?.paneHeight} / seed ${d13.stored.seed?.paneHeight} — ${d13.ok.a}; (b) the band hit-tests below the TopBar (${JSON.stringify(d13.below)}), the ${d13.shut.buttons} TopBar buttons keep their presses (lost: ${JSON.stringify(d13.shut.lost)}), hovered the grip fades in (${d13.hover.gripOp}, the line ${d13.hover.line}) — ${d13.ok.b}; (c) a drag down from shut: +30 ${d13.down30.h} (shut ${d13.down30.collapsed}), +63 ${d13.down63.h}, +100 ${d13.down100.h} (shut ${d13.down100.collapsed}), released: view ${d13.opened.view}, drawn ${d13.opened.h} — ${d13.ok.c}; (d) up past the floor shut mid-drag (${JSON.stringify(d13.upCancel.seen)}), a pointercancel puts back ${d13.afterUpCancel.h} (view ${d13.afterUpCancel.view}, shut ${d13.afterUpCancel.collapsed}); released there it commits ${d13.afterUpRelease.view} — ${d13.ok.d}; (e) a pointercancel mid-drag from shut (opened to ${d13.downCancel.seen.h}, shut ${d13.downCancel.seen.collapsed}) puts the class back (${d13.afterDownCancel.collapsed}, "${d13.afterDownCancel.row}", view ${d13.afterDownCancel.view}) — ${d13.ok.e}; (f) relaunched with the stored view it is shut (${d13.relaunched.view}, ${d13.relaunched.pane.h} px, shut ${d13.relaunched.collapsed}), and the default draws ${d13.fresh.pane.h} (view ${d13.fresh.view}) — ${d13.ok.f}; (g) Presentation Mode while shut shows the tracker (.app-body${d13.presenting.cls.replace(/^app-body/, "")}: the pane ${JSON.stringify(d13.presenting.pane)} over the body ${JSON.stringify(d13.presenting.body)}, ${d13.presenting.vis}, projects ${JSON.stringify(d13.presenting.names)}), and leaving it is shut again (${d13.left.collapsed}, ${d13.left.pane.h} px) — ${d13.ok.g}`, Object.values(d13.ok).every(Boolean)]);
+    checks.push([`29 D13 (8.1, Ryan: the divider drags the pane shut): (a) dragged up to y 50 the pane is shut — .app-body${d13.shut.cls.replace(/^app-body/, "")}, its row "${d13.shut.row}", the pane ${d13.shut.pane.h} px, ${d13.shut.pane.vis}, block padding ${d13.shut.pane.padT} / ${d13.shut.pane.padB}; it draws nothing over the divider or the outline (the column's head the same pixels with the pane out of the page: ${d13.drawsNothing}; ${d13.shut.paneHits} of ${d13.shut.points} points round the divider hit it); the divider at y ${d13.shut.split.y}, the TopBar's edge ${d13.shut.topB}, the outline ${d13.shut.outline.h} of a ${d13.shut.body.h} px body; stored ${d13.stored.own?.paneHeight} / seed ${d13.stored.seed?.paneHeight} — ${d13.ok.a}; (b) the band hit-tests below the TopBar (${JSON.stringify(d13.below)}), the ${d13.shut.buttons} TopBar buttons keep their presses (lost: ${JSON.stringify(d13.shut.lost)}), hovered the grip fades in (${d13.hover.gripOp}, the line ${d13.hover.line}); at text sizes 14–40 with the Focus Pane shown and hidden (8.1's review) no TopBar button row and none of its strip hit the band, which is reachable at the line and 6 px under it (${d13.sweep.map((x) => `${x.size}${x.open ? "" : "·hidden"}: ${x.lost.length ? `LOST ${JSON.stringify(x.lost)}` : `${x.rows} rows kept`}${x.strip ? `, strip ${x.strip}` : ""}${x.band.every(Boolean) ? "" : `, band ${JSON.stringify(x.band)}`}`).join("; ")}) — ${d13.ok.b}; (c) a drag down from shut: +30 ${d13.down30.h} (shut ${d13.down30.collapsed}), +63 ${d13.down63.h}, +100 ${d13.down100.h} (shut ${d13.down100.collapsed}), released: view ${d13.opened.view}, drawn ${d13.opened.h} — ${d13.ok.c}; (d) up past the floor shut mid-drag (${JSON.stringify(d13.upCancel.seen)}), a pointercancel puts back ${d13.afterUpCancel.h} (view ${d13.afterUpCancel.view}, shut ${d13.afterUpCancel.collapsed}); released there it commits ${d13.afterUpRelease.view} — ${d13.ok.d}; (e) a pointercancel mid-drag from shut (opened to ${d13.downCancel.seen.h}, shut ${d13.downCancel.seen.collapsed}) puts the class back (${d13.afterDownCancel.collapsed}, "${d13.afterDownCancel.row}", view ${d13.afterDownCancel.view}) — ${d13.ok.e}; (f) relaunched with the stored view it is shut (${d13.relaunched.view}, ${d13.relaunched.pane.h} px, shut ${d13.relaunched.collapsed}), and the default draws ${d13.fresh.pane.h} (view ${d13.fresh.view}) — ${d13.ok.f}; (g) Presentation Mode while shut shows the tracker (.app-body${d13.presenting.cls.replace(/^app-body/, "")}: the pane ${JSON.stringify(d13.presenting.pane)} over the body ${JSON.stringify(d13.presenting.body)}, ${d13.presenting.vis}, projects ${JSON.stringify(d13.presenting.names)}), and leaving it is shut again (${d13.left.collapsed}, ${d13.left.pane.h} px), inert shut (${d13.relaunched.pane.inert}) and not open (${d13.fresh.pane.inert}) or presenting (${d13.presenting.inert}) — ${d13.ok.g}; (h, 8.1's review) a label edited (${JSON.stringify(d13.label.before)}, "Q" sent ${JSON.stringify(d13.label.control)}), the divider dragged shut by the mouse: mid-drag ${JSON.stringify(d13.label.mid)}, released ${JSON.stringify(d13.label.after)}; "ZZ" typed then sent ${JSON.stringify(d13.label.typed)} — ${d13.ok.h}`, Object.values(d13.ok).every(Boolean)]);
     await edit(sp, [["setPaneHeight", null]]);
     await settle(sp);
 
@@ -23712,12 +23827,29 @@ const trackerPane = await (async () => {
       d14.up = await pressSplit(ipd, { type: "touch", moves: [[0, -40], [0, -120]], probe: PROBE_SHUT });
       await settle(ipd);
       d14.after = { view: (await viewOf(ipd)).paneHeight, ...(await shutOf(ipd)) };
+      // (8.1's review) the iPad's narrower windows and larger text sizes, shut: no pixel row of any TopBar button
+      // hit-tests into the band, which is reachable at the line and 20 px under it. (Its 44 / 14 em target reached
+      // 22 / 14 em up over the TopBar: at 834 × 1194 Undo lost 13 of its rows at the default text size.)
+      d14.sweep = [];
+      for (const [w, h] of [[1032, 1376], [834, 1194], [768, 1024], [700, 1000]]) {
+        await ipd.setViewportSize({ width: w, height: h });
+        for (const size of [14, 16, 18]) {
+          await ipd.evaluate(async ({ size, WS }) => (await window.__PF_APP_IMPORT(WS)).useWindowState.getState().setFont(size), { size, WS });
+          await settle(ipd);
+          await ipd.waitForTimeout(300);
+          d14.sweep.push({ w, size, collapsed: (await shutOf(ipd)).collapsed, ...(await topbarRowsOf(ipd, 20)) });
+        }
+      }
+      await ipd.setViewportSize({ width: 1032, height: 1376 });
+      await ipd.evaluate(async (WS) => (await window.__PF_APP_IMPORT(WS)).useWindowState.getState().setFont(14), WS);
+      await settle(ipd);
       log.d14 = d14;
       const ok14 =
         shutOk({ ...d14.shut, view: 0 }) && sameRgba(d14.look.line, HAIR) && d14.look.gripOp === "1" && d14.below.every(Boolean) &&
         near(d14.short.seen.h, 0) && d14.short.seen.collapsed && near(d14.open.h, 150, 0.51) && !d14.open.collapsed && d14.opened.view === 150 && near(d14.opened.h, 150) && !d14.opened.collapsed &&
-        near(d14.up.seen.h, 0) && d14.up.seen.collapsed && shutOk(d14.after, 0);
-      checks.push([`29 D14 (8.1, D19): on the iPad page the pane shut is hidden (.app-body${d14.shut.cls.replace(/^app-body/, "")}, the pane ${d14.shut.pane.h} px, ${d14.shut.pane.vis}, ${d14.shut.paneHits} of ${d14.shut.points} points hit it), the divider drawn (${d14.look.line}, the grip at ${d14.look.gripOp}) at y ${sh.y} under the TopBar's edge (${d14.shut.topB}); its handle hit-tests below the TopBar (${JSON.stringify(d14.below)}) and the ${d14.shut.buttons} TopBar buttons keep their presses (lost: ${JSON.stringify(d14.shut.lost)}); a finger dragging it down stays shut at +50 (${JSON.stringify(d14.short.seen)}), opens at +150 (${JSON.stringify(d14.open)}) and its lift commits ${d14.opened.view} (drawn ${d14.opened.h}); dragged up past the floor (${JSON.stringify(d14.up.seen)}) the lift commits ${d14.after.view}, shut ${d14.after.collapsed}`, ok14]);
+        near(d14.up.seen.h, 0) && d14.up.seen.collapsed && shutOk(d14.after, 0) &&
+        d14.sweep.length === 12 && d14.sweep.every((x) => x.collapsed && x.buttons > 0 && x.lost.length === 0 && x.band.every(Boolean) && near(x.line, x.topB));
+      checks.push([`29 D14 (8.1, D19): on the iPad page the pane shut is hidden (.app-body${d14.shut.cls.replace(/^app-body/, "")}, the pane ${d14.shut.pane.h} px, ${d14.shut.pane.vis}, ${d14.shut.paneHits} of ${d14.shut.points} points hit it), the divider drawn (${d14.look.line}, the grip at ${d14.look.gripOp}) at y ${sh.y} under the TopBar's edge (${d14.shut.topB}); its handle hit-tests below the TopBar (${JSON.stringify(d14.below)}) and the ${d14.shut.buttons} TopBar buttons keep their presses (lost: ${JSON.stringify(d14.shut.lost)}); a finger dragging it down stays shut at +50 (${JSON.stringify(d14.short.seen)}), opens at +150 (${JSON.stringify(d14.open)}) and its lift commits ${d14.opened.view} (drawn ${d14.opened.h}); dragged up past the floor (${JSON.stringify(d14.up.seen)}) the lift commits ${d14.after.view}, shut ${d14.after.collapsed}; shut at 1032, 834, 768 and 700 px wide and text sizes 14, 16 and 18 (8.1's review) no TopBar button row hits the band, which is reachable at the line and 20 px under it (${d14.sweep.map((x) => `${x.w}/${x.size}: ${x.lost.length ? `LOST ${JSON.stringify(x.lost)}` : `${x.rows} rows kept`}${x.band.every(Boolean) ? "" : `, band ${JSON.stringify(x.band)}`}`).join("; ")})`, ok14]);
       await edit(ipd, [["setPaneHeight", null]]);
       await settle(ipd);
     }
@@ -32196,6 +32328,18 @@ const typing = await (async () => {
       node("yzero", null, 5120, "Bold", "bulletPoint", { boldRanges: [0, 4] }),
       node("yplain", null, 6144, "plain row", "bulletPoint"),
       node("yaway", null, 7168, "Somewhere else", "bulletPoint"),
+      // 8.1's review: a styled word that a space follows, and a plain one before a bold " Bold" (Y10); bold words
+      // wrapped (Y11); the format keys at a collapsed caret (Y12).
+      node("ydep", null, 8192, "Deploy to prod", "bulletPoint", { boldRanges: [0, 6] }),
+      node("ynote", null, 9216, "Note: call Sam", "bulletPoint", { underlineRanges: [0, 5] }),
+      node("yp1", null, 10240, "Phase 1 — Build", "bulletPoint", { boldRanges: [0, 7] }),
+      node("yp2", null, 11264, "Phase 2 — Test", "bulletPoint", { boldRanges: [0, 7] }),
+      node("yrev", null, 12288, "plain Bold", "bulletPoint", { boldRanges: [5, 5] }),
+      node("ywrap", null, 13312, "x word y", "bulletPoint", { boldRanges: [2, 4] }),
+      node("ywrap2", null, 14336, "AB cd EF", "bulletPoint", { boldRanges: [0, 2, 6, 2] }),
+      node("yfmt", null, 15360, "Format keys", "bulletPoint"),
+      // A second project, its name's first word bold: the tracker's label editor (Y13).
+      node("ylab", null, 16384, "Deploy to prod", "bulletPoint", { trackerRole: "project", boldRanges: [0, 6] }),
     ];
     const snap = (nodes) => ({ rev: 1, nodes, canUndo: false, canRedo: false });
     const deskPage = async () => {
@@ -32324,8 +32468,8 @@ const typing = await (async () => {
       y2.yit.caret?.start === 12 && same(y2.yit.r.sets.map(runsOf), [["Italic words!", [], [0, 13], []], ["Italic words!!", [], [0, 14], []]]) && same(painted(y2.yit.r), [["Italic words!!", "i"]]) &&
       y2.yun.caret?.start === 10 && same(y2.yun.r.sets.map(runsOf), [["Underlined!", [], [], [0, 11]], ["Underlined!!", [], [], [0, 12]]]) && same(painted(y2.yun.r), [["Underlined!!", "u"]])]);
 
-    // Y3 — ⌘B with the caret collapsed at the end of a bold phase, then typing: plain (the ⌘B sends the text and its
-    // runs unchanged, 19a's pin), and it goes on plain; a ⌘B there again in the plain text, then typing: bold again.
+    // Y3 — ⌘B with the caret collapsed at the end of a bold phase, then typing: plain (the ⌘B itself sends nothing —
+    // 8.1's review, 19a's pin), and it goes on plain; a ⌘B there again in the plain text, then typing: bold again.
     // On another phase, ⌘B pressed TWICE before typing: bold (the pending value flipped back).
     const y3 = {};
     {
@@ -32351,8 +32495,8 @@ const typing = await (async () => {
     }
     log.y3 = { caret: y3.caret, cmdB: y3.cmdB.sets.map(runsOf), plain: y3.plain.sets.map(runsOf), again: y3.again.sets.map(runsOf), againPaint: painted(y3.again), twice: y3.twice.sets.map(runsOf), twicePaint: painted(y3.twice) };
     const typed = (r) => r.sets.filter((s, i, a) => i === 0 || s.text !== a[i - 1].text);
-    checks.push([`32 Y3 (8.1's companion): ⌘B with the caret collapsed at the end of a bold phase sends ${JSON.stringify(y3.cmdB.sets.map(runsOf))} (nothing toggled), then " plain" goes in plain and stays plain key after key (${JSON.stringify(y3.plain.sets.map(runsOf))}); ⌘B again there and " B" goes in bold (${JSON.stringify(y3.again.last && runsOf(y3.again.last))}, painted ${JSON.stringify(painted(y3.again))}); on another phase ⌘B twice, then " bold": bold (${JSON.stringify(y3.twice.last && runsOf(y3.twice.last))}, painted ${JSON.stringify(painted(y3.twice))})`,
-      y3.caret?.start === 12 && same(y3.cmdB.sets.map(runsOf), [["Second phase", [0, 12], [], []]]) &&
+    checks.push([`32 Y3 (8.1's companion): ⌘B with the caret collapsed at the end of a bold phase sends ${JSON.stringify(y3.cmdB.sets.map(runsOf))} (nothing toggled, nothing sent: 8.1's review), then " plain" goes in plain and stays plain key after key (${JSON.stringify(y3.plain.sets.map(runsOf))}); ⌘B again there and " B" goes in bold (${JSON.stringify(y3.again.last && runsOf(y3.again.last))}, painted ${JSON.stringify(painted(y3.again))}); on another phase ⌘B twice, then " bold": bold (${JSON.stringify(y3.twice.last && runsOf(y3.twice.last))}, painted ${JSON.stringify(painted(y3.twice))})`,
+      y3.caret?.start === 12 && same(y3.cmdB.sets.map(runsOf), []) &&
       same(y3.plain.sets.map(runsOf), [" ", " p", " pl", " pla", " plai", " plain"].map((t) => ["Second phase" + t, [0, 12], [], []])) &&
       same(runsOf(y3.again.last), ["Second phase plain B", [0, 12, 18, 2], [], []]) && same(typed(y3.again).filter((s) => s.text !== "Second phase plain").map(runsOf), [["Second phase plain ", [0, 12, 18, 1], [], []], ["Second phase plain B", [0, 12, 18, 2], [], []]]) && same(painted(y3.again), [["Second phase", "b"], [" plain", ""], [" B", "b"]]) &&
       y3.caret2?.start === 11 && same(runsOf(y3.twice.last), ["Third phase bold", [0, 16], [], []]) && same(painted(y3.twice), [["Third phase bold", "b"]])]);
@@ -32457,6 +32601,121 @@ const typing = await (async () => {
     log.y7 = { at: y7.at, zero: y7.zero.sets.map(runsOf), cmdB: y7.cmdB.sets.map(runsOf), paint: painted(y7.cmdB) };
     checks.push([`32 Y7 (8.1): typed at offset 0 of a bold text (the caret at ${y7.at?.start}), "X" takes the first character's bold (${JSON.stringify(y7.zero.last && runsOf(y7.zero.last))}); ⌘B there first, "Y" goes in plain (${JSON.stringify(y7.cmdB.last && runsOf(y7.cmdB.last))}, painted ${JSON.stringify(painted(y7.cmdB))})`,
       y7.at?.start === 0 && same(runsOf(y7.zero.last), ["XBold", [0, 5], [], []]) && same(runsOf(y7.cmdB.last), ["YXBold", [1, 5], [], []]) && same(painted(y7.cmdB), [["Y", ""], ["XBold", "b"]])]);
+
+    /** A click at the end of row `id`, then the caret put at `at`: answers the caret the editor holds. */
+    const caretAt = async (pg, id, at) => {
+      await clickEnd(pg, "yaway");
+      await clickEnd(pg, id);
+      await selectIn(pg, at);
+      await settle(pg);
+      return caretOf(pg);
+    };
+    // Y10 (8.1's review) — a key typed at the end of a styled word that MORE TEXT follows, a space first: the edit is
+    // read at the caret, so it takes the word's style, and every key after it follows. "Deploy to prod" with "Deploy"
+    // bold, the caret at 6, " staging": bold through "Deploy staging"; "Note: call Sam" with "Note:" underlined, " also"
+    // at 5: underlined through "Note: also"; "Phase 1 — Build" with "Phase 1" bold, " a" at 7: bold; the reverse,
+    // "plain Bold" with " Bold" bold, " x" at 5: plain. And ONE ⌘B at the caret is enough for plain: "Phase 2 — Test",
+    // ⌘B at 7, " a": plain. (The greedy diff alone read the typed space as one typed AFTER the space that followed,
+    // gave it that space's style, and the next keys inherited it: " staging" and " also" came out plain, " x" bold, and
+    // the first ⌘B there seemed to do nothing.)
+    const y10 = {};
+    for (const [id, at, keys, cmdB] of [["ydep", 6, " staging", false], ["ynote", 5, " also", false], ["yp1", 7, " a", false], ["yrev", 5, " x", false], ["yp2", 7, " a", true]]) {
+      const caret = await caretAt(dp, id, at);
+      const m = await mark(dp);
+      if (cmdB) await dp.keyboard.press("Meta+b");
+      await dp.keyboard.type(keys, { delay: 20 });
+      y10[id] = { caret, r: keep(await sentSince(dp, id, m)) };
+    }
+    log.y10 = Object.fromEntries(Object.entries(y10).map(([k, v]) => [k, { caret: v.caret, sets: v.r.sets.map(runsOf), paint: painted(v.r) }]));
+    const y10want = {
+      ydep: [["Deploy staging to prod", [0, 14], [], []], [["Deploy staging", "b"], [" to prod", ""]]],
+      ynote: [["Note: also call Sam", [], [], [0, 10]], [["Note: also", "u"], [" call Sam", ""]]],
+      yp1: [["Phase 1 a — Build", [0, 9], [], []], [["Phase 1 a", "b"], [" — Build", ""]]],
+      yrev: [["plain x Bold", [7, 5], [], []], [["plain x", ""], [" Bold", "b"]]],
+      yp2: [["Phase 2 a — Test", [0, 7], [], []], [["Phase 2", "b"], [" a — Test", ""]]],
+    };
+    // Every key's set_text, not only the last: the units typed so far, [at, at + n), all styled — or, for yrev and
+    // yp2, none of them — from the first key on.
+    const Y10 = { ydep: [14, 6, "bold", true], ynote: [14, 5, "underline", true], yp1: [15, 7, "bold", true], yrev: [10, 5, "bold", false], yp2: [14, 7, "bold", false] };
+    const y10keys = (id) => {
+      const [len0, at, which, on] = Y10[id];
+      return typed(y10[id].r).every((x) => {
+        const runs = x[which];
+        const covered = (i) => runs.some((v, k) => k % 2 === 0 && v <= i && i < v + runs[k + 1]);
+        return [...Array(Math.max(0, x.text.length - len0)).keys()].every((k) => covered(at + k) === on);
+      });
+    };
+    checks.push([`32 Y10 (8.1's review): a key typed at the end of a styled word that more text follows is read at the caret — ${Object.entries(y10).map(([id, v]) => `${id} (caret ${v.caret?.start}${id === "yp2" ? ", one ⌘B" : ""}): sends ${JSON.stringify(v.r.last && runsOf(v.r.last))}, paints ${JSON.stringify(painted(v.r))}`).join("; ")}`,
+      Object.entries(y10).every(([id, v]) => v.caret?.row === id && v.caret.start === Y10[id][1] && v.caret.end === v.caret.start && same(runsOf(v.r.last), y10want[id][0]) && same(painted(v.r), y10want[id][1]) && y10keys(id))]);
+
+    // Y11 (8.1's review) — a delimiter typed over a selection wraps it, and BOTH delimiters take the first selected
+    // character's style: "word" bold mid-sentence in "x word y", "(" over it — "x (word) y" with "(word)" bold; "cd"
+    // plain between bold "AB" and "EF", "[" over it — "AB [cd] EF", the brackets plain. (Each delimiter used to take
+    // the character before it: the bold word's "(" plain and its ")" bold.)
+    const y11 = {};
+    for (const [id, a, z, ch] of [["ywrap", 2, 6, "("], ["ywrap2", 3, 5, "["]]) {
+      await clickEnd(dp, "yaway");
+      await clickEnd(dp, id);
+      await selectIn(dp, a, z);
+      const sel = await caretOf(dp);
+      const m = await mark(dp);
+      await dp.keyboard.type(ch, { delay: 20 });
+      y11[id] = { sel, r: keep(await sentSince(dp, id, m)), after: await caretOf(dp) };
+    }
+    log.y11 = Object.fromEntries(Object.entries(y11).map(([k, v]) => [k, { sel: v.sel, after: v.after, sets: v.r.sets.map(runsOf), paint: painted(v.r) }]));
+    checks.push([`32 Y11 (8.1's review): a wrap's two delimiters take the first selected character's style — "x word y" ("word" bold, selected ${JSON.stringify(y11.ywrap.sel && [y11.ywrap.sel.start, y11.ywrap.sel.end])}) + "(" sends ${JSON.stringify(y11.ywrap.r.sets.map(runsOf))}, paints ${JSON.stringify(painted(y11.ywrap.r))}, "word" still selected (${JSON.stringify(y11.ywrap.after && [y11.ywrap.after.start, y11.ywrap.after.end])}); "AB cd EF" ("cd" plain) + "[" sends ${JSON.stringify(y11.ywrap2.r.sets.map(runsOf))}, paints ${JSON.stringify(painted(y11.ywrap2.r))}`,
+      same(y11.ywrap.sel && [y11.ywrap.sel.start, y11.ywrap.sel.end], [2, 6]) && same(y11.ywrap.r.sets.map(runsOf), [["x (word) y", [2, 6], [], []]]) && same(painted(y11.ywrap.r), [["x ", ""], ["(word)", "b"], [" y", ""]]) && same(y11.ywrap.after && [y11.ywrap.after.start, y11.ywrap.after.end], [3, 7]) &&
+      same(y11.ywrap2.r.sets.map(runsOf), [["AB [cd] EF", [0, 2, 8, 2], [], []]]) && same(painted(y11.ywrap2.r), [["AB", "b"], [" [cd] ", ""], ["EF", "b"]])]);
+
+    // Y12 (8.1's review) — ⌘B, ⌘I and ⌘U at a collapsed caret change no text and no run, so they send NOTHING (a
+    // set_text would stamp the node edited: an undo step that undoes nothing, a sync push of an unchanged node); the
+    // text typed next carries all three, in its one set_text.
+    const y12 = {};
+    {
+      await clickEnd(dp, "yaway");
+      y12.caret = await clickEnd(dp, "yfmt");
+      const m = await mark(dp);
+      for (const k of ["Meta+b", "Meta+i", "Meta+u"]) await dp.keyboard.press(k);
+      await settle(dp);
+      y12.calls = await dp.evaluate((m) => window.__PF_QA_CALLS.slice(m).map((c) => c.cmd), m);
+      y12.still = await caretOf(dp);
+      await dp.keyboard.type("!", { delay: 20 });
+      y12.r = keep(await sentSince(dp, "yfmt", m));
+    }
+    log.y12 = { caret: y12.caret, calls: y12.calls, still: y12.still, sets: y12.r.sets.map(runsOf), paint: painted(y12.r) };
+    checks.push([`32 Y12 (8.1's review): ⌘B, ⌘I and ⌘U at a collapsed caret (${y12.caret?.start}) ask the store nothing (${JSON.stringify(y12.calls)}), the caret kept (${JSON.stringify(y12.still && [y12.still.start, y12.still.end])}); "!" typed then sends ${JSON.stringify(y12.r.sets.map(runsOf))} and paints ${JSON.stringify(painted(y12.r))}`,
+      y12.caret?.start === 11 && same(y12.calls, []) && y12.still?.start === 11 && y12.still.end === 11 && same(y12.r.sets.map(runsOf), [["Format keys!", [11, 1], [11, 1], [11, 1]]]) && same(painted(y12.r), [["Format keys", ""], ["!", "biu"]])]);
+
+    // Y13 (8.1's review) — the tracker's label editor reads its edits at the caret too: the project "Deploy to prod"
+    // ("Deploy" bold) named in the pane, its label clicked, the caret put at 6 and " staging" typed — every key's
+    // set_text bold through "Deploy staging". (A label makes no style, but carries the runs its node has.)
+    const y13 = {};
+    {
+      await clickEnd(dp, "yaway");
+      const at = await dp.evaluate(() => {
+        const r = document.querySelector('.tracker-project[data-project-id="ylab"] .tracker-pname').getBoundingClientRect();
+        return [r.left + 4, r.top + r.height / 2];
+      });
+      await dp.mouse.click(...at);
+      await settle(dp);
+      await dp.evaluate(async () => (await window.__PF_APP_IMPORT("/src/lib/caret.ts")).setSelectionOffsets(document.activeElement, 6));
+      await settle(dp);
+      y13.label = await dp.evaluate(async () => {
+        const { selectionOffsets } = await window.__PF_APP_IMPORT("/src/lib/caret.ts");
+        const a = document.activeElement;
+        return { editing: !!a?.classList.contains("tracker-editing"), text: a?.textContent ?? null, sel: a ? selectionOffsets(a) : null };
+      });
+      const m = await mark(dp);
+      await dp.keyboard.type(" staging", { delay: 20 });
+      await settle(dp);
+      y13.sets = await dp.evaluate((m) => window.__PF_QA_CALLS.slice(m).filter((c) => c.cmd === "set_text" && c.args.node === "ylab").map((c) => [c.args.text, c.args.boldRanges, c.args.italicRanges, c.args.underlineRanges]), m);
+      await dp.keyboard.press("Escape");
+      await settle(dp);
+    }
+    log.y13 = y13;
+    const y13want = [" ", " s", " st", " sta", " stag", " stagi", " stagin", " staging"].map((t, i) => ["Deploy" + t + " to prod", [0, 7 + i], [], []]);
+    checks.push([`32 Y13 (8.1's review): the tracker's label editor reads a key at the caret too — "Deploy to prod" ("Deploy" bold) edited in the pane (${JSON.stringify(y13.label)}), " staging" typed at 6 sends ${JSON.stringify(y13.sets)}`,
+      y13.label.editing && y13.label.text === "Deploy to prod" && y13.label.sel?.start === 6 && y13.label.sel.end === 6 && same(y13.sets, y13want)]);
     await dp.close();
 
     // Y9 — the iPad page (`caps.editCommandClaims`: the edit menu's Format ▸ Bold arrives as a `formatBold` beforeinput

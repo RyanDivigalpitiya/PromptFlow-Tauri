@@ -1,4 +1,4 @@
-import { adjustRangesForEdit, editSplice, mapOffsetThroughEdit } from "./bold";
+import { adjustRangesAt, editSplice, mapOffsetThroughEdit, type EditPlace } from "./bold";
 import { trackerLabelOf } from "./trackerPane";
 
 /**
@@ -38,16 +38,17 @@ export function firstLineEnd(text: string): number {
  * keeps the outliner's rule (it takes the style of the character before the caret — at offset 0 the
  * first character's, over a selection the first replaced one's — Ryan's 2026-12-14 change; it used to
  * join a run only strictly inside it). The same object back when nothing changed.
+ *
+ * `place`, as the outliner's editor gives it (`adjustRangesAt`, 8.1's review): where the edit was made in
+ * the first line — the caret after it, or the span a model edit replaced — so a key typed after a bold
+ * word that a space follows is read there, not after that space. The first line starts the text, so its
+ * offsets are the whole text's. Without one, the diff reads the edit alone.
  */
-export function labelSplice(m: LabelModel, nextFirst: string): LabelModel {
+export function labelSplice(m: LabelModel, nextFirst: string, place?: EditPlace): LabelModel {
   const text = nextFirst + m.text.slice(firstLineEnd(m.text));
   if (text === m.text) return m;
-  return {
-    text,
-    bold: adjustRangesForEdit(m.bold, m.text, text),
-    italic: adjustRangesForEdit(m.italic, m.text, text),
-    underline: adjustRangesForEdit(m.underline, m.text, text),
-  };
+  const carry = (r: number[]) => adjustRangesAt(r, m.text, text, place ?? { caret: null });
+  return { text, bold: carry(m.bold), italic: carry(m.italic), underline: carry(m.underline) };
 }
 
 /** Every character JavaScript reads as a line terminator. */
