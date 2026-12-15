@@ -6,8 +6,7 @@ A macOS port of [PromptFlow](../PromptFlow) — the SwiftUI + SwiftData outliner
 that stays smooth past 10,000 nodes, and any number of windows (4+ verified) editing
 one outline with live sync.
 
-Deliberately **not** ported: iCloud/CloudKit sync, the Apple-Intelligence "Improve
-prompt" action, and the iPadOS target.
+Deliberately **not** ported: iCloud/CloudKit sync and the Apple-Intelligence "Improve prompt" action. The iPad and iPhone app is an iOS target of this codebase, syncing through PromptFlow's own hub (see `CLAUDE.md`).
 
 ## Architecture
 
@@ -91,6 +90,15 @@ cd src-tauri && cargo test  # store tests (mutations, undo, archive round-trip)
 Clicking a bullet drills in; clicking a checkbox toggles it; dragging any glyph
 reorders (with depth choice on horizontal travel); the trailing ⋯ menu has Zoom
 In / Copy / Delete.
+
+## Project Tracker
+
+On the Mac and the iPad, a pane above the outline draws your projects as lanes: each project's stages, and each stage's phases as a row of chevrons. It is built from rows of your outline, so there is nothing separate to keep up to date. The iPhone shows none of it, but keeps the projects safe as it syncs.
+
+- **Make a project**: open the ⋯ menu of a top-level row and choose **Make Project**. Then open the ⋯ menu of one of its children and choose **Make Stage**. Every child of a stage (other than a divider line) is a phase from then on, numbered PHASE 1, 2, 3… in each stage. A row under a stage that should not be a phase: ⋯ ▸ **Remove Phase** (**Make Phase** puts it back). **Remove Project** and **Remove Stage** undo a promotion.
+- **In the outline** a project, stage or phase row shows a small PROJECT, STAGE 2 or PHASE 3 tag before its text, and its text turns bold (one ⌘Z undoes the promotion and the bold together; ⌘B un-bolds it as usual). Move a row out of its project or stage and its tag goes; move it back and it returns.
+- **The pane** shows whenever at least one project exists (on the iPad, in a window at least 700 points wide). Each project has its name and a caret that folds its lane away; each stage has its name; each phase is a chevron, green with a tick once its row is completed in the outline. Click a chevron to open it and read its title, and click it again (off the title) to close it. Click a project's name, a stage's name or an open phase's title to rename it right there; Enter or Esc finishes. Drag the line under the pane to make it taller or shorter (on the Mac the line appears when the pointer is near it). Which chevrons are open, which projects are folded and the pane's height are remembered per window.
+- **Presentation Mode**: the Play button in the top bar fills the window with the lanes, for showing them to someone; nothing can be edited there. **PROJECTS (N VISIBLE)** at the top chooses which projects show. A click on a project's title folds it. The three dots at the bottom open two switches: **SHOW CURRENT MARKER** draws an orange marker under each project's current phase (its first unfinished one), which you can drag to another phase, and **AUTO-COLLAPSE OTHER CHEVRONS** closes the other chevrons whenever you open one. Play again, or Esc, leaves, and the outline is exactly as you left it.
 
 ## Data
 
