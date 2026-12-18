@@ -1,3 +1,5 @@
+// @sparc-design-system component=status-feedback/phase-chevron-lane sha=41f4746 role=origin
+// Born in this app and promoted to SPARC_DESIGN_SYSTEM — change it here and promote again, or tune it there and re-adopt.
 import { createContext, Fragment, memo, useContext, useEffect, useLayoutEffect, useMemo, useRef, useSyncExternalStore } from "react";
 import type React from "react";
 import { IconCheckmark } from "../icons/IconCheckmark";

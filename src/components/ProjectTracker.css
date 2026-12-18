@@ -1,3 +1,6 @@
+/* @sparc-design-system component=status-feedback/phase-chevron-lane sha=41f4746 role=origin */
+/* @sparc-design-system component=popups-menus/options-dock sha=a770bf4 role=origin */
+/* Born in this app and promoted to SPARC_DESIGN_SYSTEM — change it here and promote again, or tune it there and re-adopt. */
 /* The Project Tracker pane's insides (the Project Tracker plan's step 3.3; ProjectTracker.tsx), ported
    from the approved mockup — docs/project-tracker/mockup/pt.css, its sections "Project Tracker pane
    (new)" and "iPad: finger-sized targets" — with the mockup's structure kept: the fold drawer's grid

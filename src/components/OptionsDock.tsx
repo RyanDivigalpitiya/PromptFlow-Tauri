@@ -1,3 +1,5 @@
+// @sparc-design-system component=popups-menus/options-dock sha=a770bf4 role=origin
+// Born in this app and promoted to SPARC_DESIGN_SYSTEM — change it here and promote again, or tune it there and re-adopt.
 import { memo, useEffect, useRef, useState } from "react";
 import type React from "react";
 import { tapRegionRef } from "../lib/touchPress";
