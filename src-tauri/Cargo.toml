@@ -62,8 +62,10 @@ objc2-foundation = { version = "0.3", features = [
 # pasteboard from Rust, concealed and transient, and comes off it again. In the tree via tao.
 # Without its default features, which are every AppKit class and framework binding (seven
 # more dependencies and objc2-core-video, ~10 s of a clean build): NSPasteboard is all this
-# needs, and tao asks for what it uses itself.
-objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSPasteboard"] }
+# needs, and tao asks for what it uses itself. The menu features are muda's own (the Edit
+# menu's Spelling and Substitutions submenus, `macos_defaults::install_text_menus`), so they
+# cost nothing either.
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSPasteboard", "NSApplication", "NSMenu", "NSMenuItem", "NSResponder"] }
 
 # iOS only: make the WKWebView the hardware keyboard's first responder once the page has
 # loaded (see `platform::ios::keyboard_focus` in src/platform/ios.rs); the iOS Keychain (`ios_keychain.rs`, raw

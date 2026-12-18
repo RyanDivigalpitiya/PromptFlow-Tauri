@@ -267,6 +267,10 @@ pub fn setup(app: &mut tauri::App, path: std::path::PathBuf) -> tauri::Result<()
     // set the SwiftUI original gets for free.
     #[cfg(target_os = "macos")]
     window_menu.set_as_windows_menu_for_nsapp()?;
+    // Edit ▸ Spelling and Grammar / Substitutions: native items muda has no predefined
+    // kind for, added to the installed bar for the same reason (see macos_defaults.rs).
+    #[cfg(target_os = "macos")]
+    crate::macos_defaults::install_text_menus();
     #[cfg(not(target_os = "macos"))]
     let _ = &window_menu;
     app.on_menu_event(|app, event| match event.id().0.as_str() {
