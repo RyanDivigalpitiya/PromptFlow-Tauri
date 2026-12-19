@@ -421,6 +421,152 @@ body {
   color: var(--accent);
 }
 
+/* ---------- The desktop TopBar's PILLS (`caps.toolbarPills`) ----------
+   Ryan's 2026-12-19 toolbar mockup (Claude/working-memory/phase-specs/topbar-mockup-2026-12-19.png,
+   beside the repo): ‹ › ⌂ in a pill on the left, Play, the focus sidebar, hide-completed, Templates
+   and Settings in a pill on the right, both the row pill's white wash of 0.05, fully rounded, on the
+   traffic lights' line, drawn with the SPARC Design System's icons. Sizes in the strip's em, which
+   rides ⌘+/⌘− (`topbarScale`), measured off the mockup against the old icons in the same shot (a
+   14-unit glyph box was 4.1 image px per unit): the pill 0.854em tall, every icon's INK 0.52em tall
+   (the chevrons' 0.457), the ink 0.167em from the pill's top and bottom and 0.33em from its ends (the
+   row pill's end), and between icons about 1.07em in the right pill and 0.88em in the left, as drawn
+   (`--tb-pad-x` a little under half of that: an icon's box holds a little air beside its ink). The
+   buttons tile each pill edge to edge — each button carries half the gap on either side (the outer
+   two the end on their outer side), so the whole pill is a hit area: a stated, drawn exception to
+   equal padding. Colour: Play and the sidebar white, the rest white at 0.5 (the mockup's greys; the
+   assets carry it as a baked 0.5 opacity), every icon white under the pointer — at once, fading back
+   over 200ms. A pressed state is an ICON, not a colour: Sidebar-Open / -Closed, Eye-Hidden / -Visible
+   (`.active` stays on the buttons for their state, painted as at rest), except Play, #0055FF while
+   presenting (the mockup's blue). An inert button (‹ › with no history, ⌂ at the root) is white at
+   0.2. The sync indicator, when it shows, keeps its own red or dim. The left pill sits 8px from the
+   strip's 84px traffic-light inset (the mockup's 92). */
+.tb-pill {
+  --tb-icon: 0.52em;
+  --tb-pad-y: 0.167em;
+  --tb-pad-x: 0.52em;
+  --tb-end: 0.33em;
+  display: flex;
+  align-items: stretch;
+  flex: none;
+  height: calc(var(--tb-icon) + 2 * var(--tb-pad-y));
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.05);
+}
+
+.topbar-left .tb-pill {
+  --tb-pad-x: 0.41em;
+  margin-left: 8px;
+}
+
+.topbar .tb-pill .bar-btn {
+  width: auto;
+  height: auto;
+  padding: var(--tb-pad-y) var(--tb-pad-x);
+  border-radius: 0;
+  transition: color 200ms ease;
+}
+
+.topbar .tb-pill .bar-btn:not(.sync-indicator) {
+  color: rgba(255, 255, 255, 0.5);
+}
+
+.topbar .tb-pill .bar-btn:first-child {
+  padding-left: var(--tb-end);
+}
+
+.topbar .tb-pill .bar-btn:last-child {
+  padding-right: var(--tb-end);
+}
+
+.topbar .tb-pill .bar-btn.tb-primary {
+  color: #fff;
+}
+
+.topbar .tb-pill .bar-btn:not(.sync-indicator):hover:not(:disabled) {
+  color: #fff;
+  transition-duration: 0s;
+}
+
+.topbar .tb-pill .bar-btn:disabled {
+  opacity: 1;
+  color: rgba(255, 255, 255, 0.2);
+}
+
+.topbar .tb-pill .bar-btn.tb-play.active,
+.topbar .tb-pill .bar-btn.tb-play.active:hover:not(:disabled) {
+  color: #0055ff;
+}
+
+/* Each icon's box, sized so its INK is the heights above (see each Icon*.tsx for its viewBox). The
+   chevrons are Arrow-Up-Curved (9 × 6) turned a quarter each way: a transform moves no layout, so a
+   negative inline margin takes the unturned box's extra width back off. Eye-Visible's square viewBox
+   holds a wide eye, so its box is larger and trimmed the same way, to Eye-Hidden's 0.70em — the button
+   keeps its width when the icon swaps, and nothing beside it moves. `overflow: visible`: ink reaching
+   a viewBox edge keeps its antialiasing. */
+.tb-icon {
+  display: block;
+  flex: none;
+  overflow: visible;
+}
+
+.tb-ico-back,
+.tb-ico-fwd {
+  width: 0.514em;
+  height: 0.343em;
+  margin: 0 -0.0855em;
+}
+
+/* The chevron's ink is 0.14 of a unit left of its viewBox's centre, which a quarter turn makes ~0.2px
+   high or low at the default size: the translate puts each back on the pill's centre line. */
+.tb-ico-back {
+  transform: translateY(-0.011em) rotate(-90deg);
+}
+
+.tb-ico-fwd {
+  transform: translateY(0.011em) rotate(90deg);
+}
+
+.tb-ico-home {
+  width: 0.53em;
+  height: 0.53em;
+}
+
+.tb-ico-play {
+  width: 0.44em;
+  height: 0.54em;
+}
+
+.tb-ico-sidebar {
+  width: 0.55em;
+  height: 0.55em;
+}
+
+.tb-ico-sidebar-open {
+  width: 0.55em;
+  height: 0.584em;
+}
+
+.tb-ico-eye-hidden {
+  width: 0.7em;
+  height: 0.52em;
+}
+
+.tb-ico-eye {
+  width: 0.756em;
+  height: 0.756em;
+  margin: 0 -0.028em;
+}
+
+.tb-ico-prompt {
+  width: 0.45em;
+  height: 0.52em;
+}
+
+.tb-ico-gear {
+  width: 0.506em;
+  height: 0.54em;
+}
+
 /* ---------- Outline scroll host ---------- */
 
 .outline-scroll {

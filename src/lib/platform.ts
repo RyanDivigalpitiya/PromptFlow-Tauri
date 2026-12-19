@@ -209,6 +209,13 @@ export const caps: Readonly<{
    * regular-width iPad window) and the finger cells laid over them, and takes only the new icons —
    * the pill there waits for Ryan's word. */
   rowActionsPill: boolean;
+  /** The TopBar's buttons sit in two pills (Ryan's 2026-12-19 toolbar mockup): ‹ › ⌂ on the left —
+   * Home always drawn, inert at the outline's root — and Play, the focus sidebar, hide-completed,
+   * Templates and Settings on the right, each the SPARC Design System's icon; the sidebar and the
+   * eye change ICON with their state (open / shut, hidden / shown) rather than colour, and Play
+   * turns #0055FF while presenting. The desktop only: mobile's strip (fitted to the window,
+   * Undo / Redo, the iPadOS window controls) is as it was. */
+  toolbarPills: boolean;
   /** The trailing actions MAY sit a finger pitch apart (gate 4's G4-3): on the iPad
    * (`data-idiom="pad"`) — and then only in a regular-width window, which `useSpacedRowActions`
    * answers. When they do, +, zoom and ⋯, and a parent's chevron before them, sit 44 pt apart
@@ -313,6 +320,7 @@ export const caps: Readonly<{
   menuPin: mobile,
   rowActionsKeepCaret: mobile,
   rowActionsPill: !mobile,
+  toolbarPills: !mobile,
   spacedRowActions: mobile && idiom === "pad",
   hideKeyEndsEdit: mobile,
   displayMoveKeepsEdit: mobile && idiom === "phone",

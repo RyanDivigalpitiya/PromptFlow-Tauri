@@ -879,6 +879,87 @@ await page.mouse.move(5, 5);
 await page.waitForTimeout(300);
 await shot("outline", page.locator(".app-body"));
 
+// ---- 2c. The TopBar's pills (Ryan's 2026-12-19 toolbar mockup) ----------------------
+qaSection("2c. The TopBar's pills");
+// The desktop's ‹ › ⌂ in a pill on the left, the focus sidebar, hide-completed, Templates and Settings in
+// one on the right (Play too where a project counts: section 31), drawn with the SPARC Design System's
+// icons; sizes in the strip's em, measured off the mockup. Its own page: it toggles the eye and the pane
+// and drills, which the main page's later sections must not inherit.
+const tbp = await b.newPage({ viewport: { width: 1100, height: 760 }, deviceScaleFactor: 2, colorScheme: "dark" });
+tbp.on("pageerror", (e) => errors.push(String(e)));
+await tbp.addInitScript(tauriStub, SNAPSHOT);
+await tbp.addInitScript(() => localStorage.setItem("pf.win.main", JSON.stringify({ collapsed: [], hideCompleted: false, fontSize: 16, drill: null, focusPaneExpanded: false, focusPaneLayout: "sidebar", focusSidebarWidth: 260, focusTopHeight: "auto" })));
+await tbp.goto(URL_, { waitUntil: "domcontentloaded" });
+await tbp.waitForSelector(".node-row", { timeout: 15000 });
+await tbp.addStyleTag({ content: "html,body{background:#101014 !important}" });
+await tbp.waitForTimeout(300);
+const tbRead = () =>
+  tbp.evaluate(() => {
+    const bar = document.querySelector(".topbar");
+    const em = parseFloat(getComputedStyle(bar).fontSize);
+    const br = bar.getBoundingClientRect();
+    const pills = [...bar.querySelectorAll(".tb-pill")].map((p) => {
+      const r = p.getBoundingClientRect();
+      const cs = getComputedStyle(p);
+      return {
+        side: p.parentElement.className,
+        box: { l: r.left, t: r.top, r: r.right, b: r.bottom, h: r.height },
+        bg: cs.backgroundColor,
+        radius: parseFloat(cs.borderRadius),
+        btns: [...p.children].map((b) => {
+          const c = getComputedStyle(b);
+          const sh = [...b.querySelectorAll("svg path, svg circle, svg rect")].map((n) => n.getBoundingClientRect());
+          const bb = b.getBoundingClientRect();
+          return {
+            title: b.title,
+            text: b.textContent.trim(),
+            icon: b.querySelector("svg")?.getAttribute("class") ?? null,
+            disabled: b.disabled,
+            active: b.classList.contains("active"),
+            box: { l: bb.left, t: bb.top, r: bb.right, b: bb.bottom, w: bb.width },
+            pad: [c.paddingTop, c.paddingRight, c.paddingBottom, c.paddingLeft].map(parseFloat),
+            ink: sh.length ? { l: Math.min(...sh.map((x) => x.left)), t: Math.min(...sh.map((x) => x.top)), r: Math.max(...sh.map((x) => x.right)), b: Math.max(...sh.map((x) => x.bottom)) } : null,
+            color: c.color,
+            dur: c.transitionDuration,
+          };
+        }),
+      };
+    });
+    return { em, mid: (br.top + br.bottom) / 2, pills, loose: [...bar.querySelectorAll(".bar-btn")].filter((b) => !b.closest(".tb-pill")).length };
+  });
+const tbRest = await tbRead();
+await shot("topbar-pills", tbp.locator(".topbar"));
+// Hover: Templates brightens at once and fades back.
+const tplBox = await tbp.locator('.topbar .bar-btn[title="Templates"]').boundingBox();
+await tbp.mouse.move(tplBox.x + tplBox.width / 2, tplBox.y + tplBox.height / 2);
+await tbp.waitForTimeout(250);
+const tbHover = await tbp.locator('.topbar .bar-btn[title="Templates"]').evaluate((b) => [getComputedStyle(b).color, getComputedStyle(b).transitionDuration]);
+await tbp.mouse.move(600, 500);
+await tbp.waitForTimeout(300);
+// The two state swaps: hide completed, then the pane open.
+await tbp.locator('.topbar .bar-btn[title="Hide completed"]').click();
+await tbp.mouse.move(600, 500); // off the eye, past its 0.2s fade back, so its colour is its rest
+await tbp.waitForTimeout(350);
+const tbEyeOn = await tbRead();
+await tbp.locator('.topbar .bar-btn[aria-label="Focus sidebar"]').click();
+await tbp.waitForTimeout(450);
+const tbPaneOn = await tbRead();
+await shot("topbar-pills-on", tbp.locator(".topbar"));
+await tbp.locator('.topbar .bar-btn[aria-label="Focus sidebar"]').click();
+await tbp.locator('.topbar .bar-btn[title="Show completed"]').click();
+await tbp.waitForTimeout(450);
+// Drilled: Home and Back come alive, and the left pill keeps its width.
+const tbZoomRow = tbp.locator(".node-row", { hasText: "Press the + at the bottom" }).first();
+await tbZoomRow.hover();
+await tbZoomRow.locator('.row-action[aria-label="Zoom in"]').click();
+await tbp.waitForTimeout(400);
+const tbDrilled = await tbRead();
+await tbp.locator('.topbar .bar-btn[title="Home"]').click();
+await tbp.waitForTimeout(300);
+const tbHomed = await tbp.evaluate(() => !document.querySelector(".topbar-title"));
+await tbp.close();
+const tbLog = { rest: tbRest, hover: tbHover, eyeOn: tbEyeOn.pills.map((p) => p.btns.map((b) => [b.title, b.icon, b.color, +b.box.w.toFixed(2)])), paneOn: tbPaneOn.pills.map((p) => p.btns.map((b) => [b.title, b.icon, b.color, +b.box.w.toFixed(2)])), drilled: tbDrilled.pills[0]?.btns.map((b) => [b.title, b.disabled, b.color]), drilledW: tbDrilled.pills[0] && +(tbDrilled.pills[0].box.r - tbDrilled.pills[0].box.l).toFixed(2), homed: tbHomed };
+
 // ---- 3. Arrows step OVER a divider ------------------------------------------
 qaSection('3. Arrows step OVER a divider');
 // A divider renders no editor, so landing focus on one drops the caret out of the
@@ -3211,6 +3292,9 @@ const dockGeom = () =>
       // The filled region of the glyph: the left COLUMN (4.1 wide, full height) is the
       // sidebar form; the top form fills a full-width 4.1-tall strip instead.
       glyph: fill ? `${fill.getAttribute("width")}x${fill.getAttribute("height")}` : null,
+      // Since the 2026-12-19 toolbar pills the desktop draws the SPARC Design System's Sidebar-Closed /
+      // -Open, named by class.
+      icon: btn?.querySelector("svg")?.getAttribute("class") ?? null,
       pressed: btn?.getAttribute("aria-pressed") ?? null,
       active: btn?.classList.contains("active") ?? null,
       title: btn?.getAttribute("title") ?? null,
@@ -3235,7 +3319,7 @@ const dockKey = await dockGeom();
 const dockChecks = [
   ["dock: a window persisted in the TOP dock opens as the sidebar — nothing could move it back", dockRest.sidebar && !dockRest.open && near(dockRest.shellW, 0) && near(dockRest.outlineLeft, 0)],
   ["dock: the TopBar carries no dock switcher and no ★", dockRest.switchers === 0 && dockRest.stars === 0],
-  ["dock: the focus button is the left-sidebar glyph, unpressed", dockRest.hasButton && dockRest.text === "" && dockRest.glyph === "4.1x10.8" && dockRest.pressed === "false" && !dockRest.active],
+  ["dock: the focus button is the left-sidebar icon (the SPARC Design System's Sidebar-Closed, since the 2026-12-19 toolbar pills), unpressed", dockRest.hasButton && dockRest.text === "" && dockRest.icon === "tb-icon tb-ico-sidebar" && dockRest.pressed === "false" && !dockRest.active],
   ["dock: clicking it SHOWS the sidebar at its width, pushing the outline right", dockOpen.open && dockOpen.sidebar && near(dockOpen.shellW, 280) && near(dockOpen.outlineLeft, 280) && dockOpen.pressed === "true" && dockOpen.active && dockOpen.title === "Hide focus sidebar (⌥⇧F)"],
   ["dock: …and the window now persists the sidebar dock", dockPersisted === "sidebar"],
   ["dock: clicking it again HIDES the sidebar", !dockClosed.open && near(dockClosed.shellW, 0) && near(dockClosed.outlineLeft, 0) && dockClosed.pressed === "false" && dockClosed.title === "Show focus sidebar (⌥⇧F)"],
@@ -5324,7 +5408,7 @@ const tbLook = (pg) =>
       stripDrag: document.querySelector(".tpl-drag-strip")?.getAttribute("data-tauri-drag-region") ?? null,
       wcLeft: document.documentElement.style.getPropertyValue("--pf-wc-left"),
       focus: focus
-        ? { label: focus.getAttribute("aria-label"), title: focus.getAttribute("title"), glyph: fill ? `${fill.getAttribute("width")}x${fill.getAttribute("height")}` : null }
+        ? { label: focus.getAttribute("aria-label"), title: focus.getAttribute("title"), glyph: fill ? `${fill.getAttribute("width")}x${fill.getAttribute("height")}` : null, icon: focus.querySelector("svg")?.getAttribute("class") ?? null }
         : null,
     };
   });
@@ -6057,7 +6141,7 @@ const gearOf = (pg) =>
     };
     return {
       text: [...(btn?.textContent ?? "")].map((c) => c.codePointAt(0).toString(16)),
-      svg: svg ? { ...box(svg), stroke: getComputedStyle(svg.querySelector("path")).strokeWidth, color: getComputedStyle(svg).color } : null,
+      svg: svg ? { ...box(svg), stroke: getComputedStyle(svg.querySelector("path")).strokeWidth, color: getComputedStyle(svg).color, cls: svg.getAttribute("class") } : null,
       neighbour: nb ? { ...box(nb), color: getComputedStyle(nb).color } : null,
       btn: btn ? box(btn) : null,
     };
@@ -6338,7 +6422,7 @@ const shellChecks = [
   ["topbar: a press on the bare strip keeps the caret in its (empty) row — nothing pruned (Q2.9)", tbCaretBefore.node === "tb2" && (tbCaretBefore.cls ?? "").includes("node-editor") && tbAfterBar.active.node === "tb2" && (tbAfterBar.active.cls ?? "").includes("node-editor") && tbAfterBar.deletes === 0],
   ["topbar: …and a press on the template sheet's strip keeps the caret in the template's name, the sheet open (attack-p2-1 m10)", (tbStripBefore.cls ?? "").includes("tpl-name") && (tbAfterStrip.active.cls ?? "").includes("tpl-name") && tbAfterStrip.sheet],
   ["topbar: the mobile focus button names the PANE — Show / Hide focus pane (⌥⇧F) — and draws the sidebar it is at 1024 (Q2.11)", tbPlain.focus?.label === "Focus pane" && tbPlain.focus.title === "Show focus pane (⌥⇧F)" && tbOpen.focus?.title === "Hide focus pane (⌥⇧F)" && tbPlain.focus.glyph === "4.1x10.8"],
-  ["topbar: the desktop keeps 84px for the traffic lights, its deep drag region, the sheet strip's region, its focus SIDEBAR words, and never asks for window controls (Q2.10)", tbDeskLook.padLeft === "84px" && tbDeskLook.padRight === "14px" && tbDeskLook.barDrag === "deep" && tbDeskLook.focus?.label === "Focus sidebar" && tbDeskLook.focus.title === "Show focus sidebar (⌥⇧F)" && tbDeskLook.focus.glyph === "4.1x10.8" && tbDeskSheet.stripDrag === "true" && tbDeskLook.wcLeft === "" && tbDeskAsked === 0],
+  ["topbar: the desktop keeps 84px for the traffic lights, its deep drag region, the sheet strip's region, its focus SIDEBAR words (and, since the 2026-12-19 pills, the Sidebar-Closed icon), and never asks for window controls (Q2.10)", tbDeskLook.padLeft === "84px" && tbDeskLook.padRight === "14px" && tbDeskLook.barDrag === "deep" && tbDeskLook.focus?.label === "Focus sidebar" && tbDeskLook.focus.title === "Show focus sidebar (⌥⇧F)" && tbDeskLook.focus.icon === "tb-icon tb-ico-sidebar" && tbDeskSheet.stripDrag === "true" && tbDeskLook.wcLeft === "" && tbDeskAsked === 0],
   // The focus pane placed by width (C8).
   ["dock: at 1024 the pane is the sidebar — opened, 280 wide, the outline beside it at 280 (Q2.12)", plRest.sidebar && !plRest.open && plWide.sidebar && plWide.open && plWide.shell.w === 280 && plWide.outline.left === 280],
   ["dock: at 699 it is the top strip — under the TopBar, the outline under it; the switch frame wears .no-anim, gone two frames later (Q2.13)", !plNarrow.sidebar && plNarrow.open && plNarrow.shell.top === plNarrow.topbarBottom && plNarrow.topbarBottom === 44 && plNarrow.outline.top === plNarrow.shell.bottom && plNoAnimSeen[0] === true && plNoAnimAfter === false],
@@ -6391,7 +6475,7 @@ const shellChecks = [
   ["vw (D15.5): on an iPad page (760 wide, --pf-vw 676) the sidebar persisted 640 is capped at max(180, --pf-vw − 420) = 256, and Settings at the font's cap at --pf-vw − 32 = 644", pwPadAt676.shell?.w === 256 && pwPadAt676.settings?.maxW === "644px" && pwPadAt676.settings.w <= 644 && pwPadAt676.notice?.maxW === "416px"],
   ["vw (D15.5): the desktop sets no --pf-vw — its Settings cap and its notice's are 100vw's, as ever (1068, 416 at 1100)", pwD.pfVw === "" && pwD.settings?.maxW === "1068px" && pwD.notice?.maxW === "416px"],
   ["vh: a resize that reports a height the frame then leaves, with no resize after it, still lands — --pf-vh and the strip's cap follow the later height within the rest; the visible box's vars are kept beside it (V0)", pvLate.atResize.vh === "777px" && pvLate.after.vh === "757px" && Math.abs(parseFloat(pvLate.maxH) - 0.6 * (757 - 44)) <= 0.5 && pvLate.after.vvTop === "0px" && pvLate.after.vvH === `${pvLate.vvH}px`],
-  ["gear: mobile's Settings gear is DRAWN on its neighbours' grid — the Templates icon's box exactly and its centre line, its stroke and colour — at the default font and at ⌘+ (V5); the desktop's is the bare U+2699 text it always was", [gearMobile, gearMobileBig].every((g) => g.text.length === 0 && g.svg && g.neighbour && g.svg.w === g.neighbour.w && g.svg.h === g.neighbour.h && Math.abs(g.svg.cy - g.neighbour.cy) <= 0.5 && g.svg.stroke === "1.1px" && g.svg.color === g.neighbour.color) && gearMobileBig.svg.w > gearMobile.svg.w && JSON.stringify(gearDesk.text) === '["2699"]' && gearDesk.svg === null],
+  ["gear: mobile's Settings gear is DRAWN on its neighbours' grid — the Templates icon's box exactly and its centre line, its stroke and colour — at the default font and at ⌘+ (V5); the desktop's, since the 2026-12-19 toolbar pills, the SPARC Design System's Gear icon (no text)", [gearMobile, gearMobileBig].every((g) => g.text.length === 0 && g.svg && g.neighbour && g.svg.w === g.neighbour.w && g.svg.h === g.neighbour.h && Math.abs(g.svg.cy - g.neighbour.cy) <= 0.5 && g.svg.stroke === "1.1px" && g.svg.color === g.neighbour.color) && gearMobileBig.svg.w > gearMobile.svg.w && gearDesk.text.length === 0 && gearDesk.svg?.cls === "tb-icon tb-ico-gear"],
   ["menu: a ⋯ still waiting for its rows (the store's lock held) is CANCELLED by a press on another row, a key, a scroll, or a second press on it — no menu ever appears late; the press's caret lands (M4, attack-p2-1 m7)", mPendPress.panels === 0 && !mPendPress.look.open && mPendPress.look.active.node === "mb2" && mPendKey === 0 && mPendScroll === 0 && mPendTwice === 0],
   ["menu: …untouched, it shows ONE inert \"Loading…\" row after 150ms, and the rows fill that same panel when they come (M4, m7)", JSON.stringify(mLoading?.rows) === '[["Loading…","true","unavailable"]]' && mFilled.look.open && mRowsOf(mFilled.look) === '["Zoom In","Copy","Select","Pin to Focus","Add Note","Make Project","—","Delete"]' && mFilled.same && mFilled.panels === 1],
   ["menu: …and a press elsewhere while it says \"Loading…\" closes it for good (M4)", mPendShown.panels === 1 && !mPendShown.look.open],
@@ -13362,9 +13446,9 @@ const kbd = await (async () => {
   qaSection("22a · U1: the TopBar's buttons, desktop and mobile (C5 adds exactly Undo");
   // Each shown button by its label (else its title); the sync indicator, whose label follows the
   // sync state, as "sync".
-  const U1_DESKTOP = ["Back", "Forward", "Focus sidebar", "Hide completed", "Templates", "Settings"];
+  const U1_DESKTOP = ["Back", "Forward", "Home", "Focus sidebar", "Hide completed", "Templates", "Settings"];
   // C5 (12.5): the mobile strip gains exactly Undo and Redo, first in its right group; the
-  // desktop's is C1's, unchanged.
+  // desktop's is C1's, unchanged but for Home, drawn at the root since the 2026-12-19 toolbar pills.
   const U1_MOBILE = ["Back", "Forward", "Undo", "Redo", "Focus pane", "Hide completed", "Templates", "sync", "Settings"];
   const barButtons = (pg) =>
     pg.evaluate(() =>
@@ -28030,7 +28114,8 @@ const trackerPresent = await (async () => {
       await pg.waitForTimeout(120);
       await frames(pg);
     };
-    const PLAY = ".topbar .bar-btn:has(.play-glyph)";
+    // Play: the old outlined glyph on mobile, the SPARC Design System's Play in the desktop's pill (2026-12-19).
+    const PLAY = ".topbar .bar-btn:is(:has(.play-glyph), .tb-play)";
     /** The TopBar as drawn: its box, padding, font and fit count; what each group holds; every right-group button
      * (its label, pressed state, colour and box); Play's place and glyph; the accent and the dim resolved. */
     const topOf = (pg) =>
@@ -28043,7 +28128,7 @@ const trackerPresent = await (async () => {
           const r = el.getBoundingClientRect();
           return { label: el.getAttribute("aria-label") ?? el.getAttribute("title"), pressed: el.getAttribute("aria-pressed"), color: getComputedStyle(el).color, x: q(r.left), r: q(r.right), w: q(r.width), h: q(r.height) };
         };
-        const play = t.querySelector(".bar-btn:has(.play-glyph)");
+        const play = t.querySelector(".bar-btn:is(:has(.play-glyph), .tb-play)");
         const svg = play?.querySelector("svg");
         const path = svg?.querySelector("path");
         const probe = document.createElement("span");
@@ -28056,6 +28141,7 @@ const trackerPresent = await (async () => {
         const gs = svg ? getComputedStyle(svg) : null;
         return {
           h: q(tr.height),
+          em: q(parseFloat(cs.fontSize)),
           stripR: q(tr.right),
           pad: [cs.paddingTop, cs.paddingRight, cs.paddingBottom, cs.paddingLeft],
           fitN: t.getAttribute("data-fit-n"),
@@ -28069,6 +28155,8 @@ const trackerPresent = await (async () => {
                 title: play.getAttribute("title"),
                 active: play.classList.contains("active"),
                 index: [...play.parentElement.children].indexOf(play),
+                icon: svg.getAttribute("class"),
+                pathFill: getComputedStyle(path).fill,
                 svg: { vb: svg.getAttribute("viewBox"), w: q(svg.getBoundingClientRect().width), h: q(svg.getBoundingClientRect().height), d: path.getAttribute("d"), fill: gs.fill, stroke: gs.stroke, sw: gs.strokeWidth, join: gs.strokeLinejoin, cap: gs.strokeLinecap },
               }
             : null,
@@ -28151,9 +28239,9 @@ const trackerPresent = await (async () => {
 
     // ---- P1 (5.1, D9, D11, D20): where Play shows, and what it draws ---------------------------------------------
     // The desktop page with a counting project: Play first in the right group (the desktop has no Undo / Redo),
-    // before the focus button; "Presentation Mode", not pressed; the mockup's .ic-play — the triangle on the 14-unit
-    // grid at the neighbours' 1.1 stroke, round joins, unfilled — at the strip's icon size (the Templates icon's, at
-    // text 14 and at 20) in the strip's dim. The same tree with no flag: no Play, the strip as before. The iPad at
+    // before the focus button; "Presentation Mode", not pressed; since the 2026-12-19 toolbar pills, the SPARC Design
+    // System's filled Play (viewBox 13 × 16) at 0.54em of the strip, in white, beside a Templates icon of 0.45em (at
+    // text 14 and at 20). The same tree with no flag: no Play, the strip as before. The iPad at
     // 1032 px: Play after Undo and Redo, before the focus button, and data-fit-n counting it (it equals the buttons
     // rendered); at 699 px (compact, no pane) none; the iPhone none, at 420 or at the open Duo's 867.
     const p1 = {};
@@ -28186,20 +28274,20 @@ const trackerPresent = await (async () => {
       }
     }
     log.p1 = { desk: p1.desk.play, deskRight: p1.desk.right.map((x) => x.label), desk20: p1.desk20.play?.svg, plainRight: p1.plain.right.map((x) => x.label), pad: p1.pad.right.map((x) => x.label), padFit: [p1.pad.fitN, p1.pad.btns], padCompact: p1.padCompact.play, phone: p1.phone.play, phoneWide: p1.phoneWide.play };
-    const glyphOk = (g, size) => g && g.vb === "0 0 14 14" && g.d === "M4.4 2.7 L11.2 7 L4.4 11.3 Z" && g.fill === "none" && g.sw === "1.1px" && g.join === "round" && g.cap === "round" && near(g.w, size, 0.05) && near(g.h, size, 0.05);
+    const deskPlayOk = (t) => !!t.play && t.play.icon === "tb-icon tb-ico-play" && t.play.svg.vb === "0 0 13 16" && near(t.play.svg.h, 0.54 * t.em, 0.05) && near(t.tplW, 0.45 * t.em, 0.05);
     const p1ok =
       p1.desk.play?.index === 0 && p1.desk.right[0]?.label === "Presentation Mode" && /^Show focus sidebar|^Hide focus sidebar|^Focus sidebar/.test(p1.desk.right[1]?.label ?? "") &&
-      p1.desk.play.pressed === "false" && p1.desk.play.title === "Presentation Mode" && !p1.desk.play.active && p1.desk.play.color === p1.desk.dim &&
-      glyphOk(p1.desk.play.svg, p1.desk.tplW) && near(p1.desk.tplW, 14, 0.05) && glyphOk(p1.desk20.play?.svg, p1.desk20.tplW) && p1.desk20.tplW > 14.5 &&
+      p1.desk.play.pressed === "false" && p1.desk.play.title === "Presentation Mode" && !p1.desk.play.active && p1.desk.play.color === "rgb(255, 255, 255)" &&
+      deskPlayOk(p1.desk) && deskPlayOk(p1.desk20) && p1.desk20.em > p1.desk.em &&
       p1.plain.play === null && p1.plainPanes === 0 && same(p1.plain.right.map((x) => x.label), p1.desk.right.slice(1).map((x) => x.label)) &&
       p1.pad.right[0]?.label === "Undo" && p1.pad.right[1]?.label === "Redo" && p1.pad.play?.index === 2 && p1.pad.right[2]?.label === "Presentation Mode" && /^Focus pane/.test(p1.pad.right[3]?.label ?? "") && Number(p1.pad.fitN) === p1.pad.btns &&
       p1.padCompact.play === null && Number(p1.padCompact.fitN) === p1.padCompact.btns && Number(p1.padCompact.fitN) === p1.pad.btns - 1 &&
       p1.phone.play === null && p1.phoneWide.play === null;
-    checks.push([`31 P1 (5.1, D9, D11, D20): Play shows where the pane can be drawn — on the desktop page with a counting project first in the right group (${JSON.stringify(p1.desk.right.map((x) => x.label))}), "${p1.desk.play?.title}", pressed ${p1.desk.play?.pressed}, the mockup's triangle (${p1.desk.play?.svg.d}, viewBox ${p1.desk.play?.svg.vb}, stroke ${p1.desk.play?.svg.sw}, fill ${p1.desk.play?.svg.fill}) at the Templates icon's ${p1.desk.tplW} px (at text 20 ${p1.desk20.play?.svg.w} of ${p1.desk20.tplW}) in the dim ${p1.desk.play?.color}; none with no project (${JSON.stringify(p1.plain.right.map((x) => x.label))}); on the iPad at 1032 px after Undo and Redo (${JSON.stringify(p1.pad.right.map((x) => x.label))}), data-fit-n ${p1.pad.fitN} = ${p1.pad.btns} buttons; none at 699 px (fit ${p1.padCompact.fitN} = ${p1.padCompact.btns}), on the iPhone at 420 or 867`, p1ok]);
+    checks.push([`31 P1 (5.1, D9, D11, D20): Play shows where the pane can be drawn — on the desktop page with a counting project first in the right group (${JSON.stringify(p1.desk.right.map((x) => x.label))}), "${p1.desk.play?.title}", pressed ${p1.desk.play?.pressed}, the SPARC Design System's Play (${p1.desk.play?.icon}, viewBox ${p1.desk.play?.svg.vb}, ${p1.desk.play?.svg.h} px tall at a ${p1.desk.em} px strip, the Templates icon ${p1.desk.tplW} px wide; at text 20 ${p1.desk20.play?.svg.h} of ${p1.desk20.em}) in ${p1.desk.play?.color}; none with no project (${JSON.stringify(p1.plain.right.map((x) => x.label))}); on the iPad at 1032 px after Undo and Redo (${JSON.stringify(p1.pad.right.map((x) => x.label))}), data-fit-n ${p1.pad.fitN} = ${p1.pad.btns} buttons; none at 699 px (fit ${p1.padCompact.fitN} = ${p1.padCompact.btns}), on the iPhone at 420 or 867`, p1ok]);
 
     // ---- P2 (5.1, D11): pressed — the strip reduced to Play alone, and back ---------------------------------------
     // A click on Play: presenting; the left and centre groups empty, the right group Play alone, at the strip's right
-    // end (14 px in), "Leave Presentation Mode", pressed, in the accent with its triangle filled in it; the strip
+    // end (14 px in), "Leave Presentation Mode", pressed, in the toolbar mockup's #0055FF (its triangle filled); the strip
     // still 44 px tall with the traffic lights' 84 px left inset; every label read-only (the pane's `.tracker-readonly`).
     // Play again: not presenting, the strip exactly as before, the labels editable. On the iPad page: data-fit-n 1 (one
     // button) while presenting, its left inset kept, and back to the full count.
@@ -28230,11 +28318,11 @@ const trackerPresent = await (async () => {
     const p2ok =
       p2.st.on && p2.st.ro && p2.st.paneRO &&
       p2.on.left === 0 && p2.on.center === 0 && p2.on.right.length === 1 && p2.on.btns === 1 && p2.on.play?.label === "Leave Presentation Mode" && p2.on.play.title === "Leave Presentation Mode" && p2.on.play.pressed === "true" && p2.on.play.active &&
-      p2.on.play.color === p2.on.accent && p2.on.play.svg.fill === p2.on.accent && p2.on.accent !== p2.on.dim && near(p2.on.play.r, p2.on.stripR - 14, 0.05) &&
+      p2.on.play.color === "rgb(0, 85, 255)" && p2.on.play.pathFill === "rgb(0, 85, 255)" && near(p2.on.play.r, p2.on.stripR - 14, 0.05) &&
       p2.on.h === 44 && same(p2.on.pad, p2.before.pad) && p2.on.pad[3] === "84px" &&
       !p2.stOff.on && !p2.stOff.ro && !p2.stOff.paneRO && same(p2.off, p2.before) &&
       p2.padOn.fitN === "1" && p2.padOn.btns === 1 && same(p2.padOn.pad, p2.padBefore.pad) && p2.padOn.play?.pressed === "true" && same(p2.padOff, p2.padBefore);
-    checks.push([`31 P2 (5.1, D11): Play pressed on the desktop page — presenting (${p2.st.on}), the labels read-only (${p2.st.ro}, the pane ${p2.st.paneRO ? ".tracker-readonly" : "NOT read-only"}); the strip Play alone (left ${p2.on.left}, centre ${p2.on.center}, right ${JSON.stringify(p2.on.right.map((x) => x.label))}) at its right end (${p2.on.play?.r} of ${p2.on.stripR}), pressed ${p2.on.play?.pressed}, in the accent ${p2.on.play?.color} with its triangle filled ${p2.on.play?.svg.fill}, the strip ${p2.on.h} px with its padding ${p2.on.pad.join(" ")}; pressed again, the strip exactly as before (${same(p2.off, p2.before)}) and the labels editable; on the iPad data-fit-n ${p2.padBefore.fitN} → ${p2.padOn.fitN} (${p2.padOn.btns} button), the left inset ${p2.padOn.pad[3]} kept, and back to ${p2.padOff.fitN}`, p2ok]);
+    checks.push([`31 P2 (5.1, D11): Play pressed on the desktop page — presenting (${p2.st.on}), the labels read-only (${p2.st.ro}, the pane ${p2.st.paneRO ? ".tracker-readonly" : "NOT read-only"}); the strip Play alone (left ${p2.on.left}, centre ${p2.on.center}, right ${JSON.stringify(p2.on.right.map((x) => x.label))}) at its right end (${p2.on.play?.r} of ${p2.on.stripR}), pressed ${p2.on.play?.pressed}, in the toolbar mockup's #0055FF ${p2.on.play?.color} (its triangle ${p2.on.play?.pathFill}), the strip ${p2.on.h} px with its padding ${p2.on.pad.join(" ")}; pressed again, the strip exactly as before (${same(p2.off, p2.before)}) and the labels editable; on the iPad data-fit-n ${p2.padBefore.fitN} → ${p2.padOn.fitN} (${p2.padOn.btns} button), the left inset ${p2.padOn.pad[3]} kept, and back to ${p2.padOff.fitN}`, p2ok]);
 
     // ---- P3 (5.1, D19): a finger on the iPad — a trusted tap on Play presents, the pressed accent kept under the
     // tap's sticky :hover (finger mode puts an active button's hover back to its accent), a second tap leaves.
@@ -32104,7 +32192,7 @@ const trackerPresent = await (async () => {
             pick: at(document.querySelector(".pm-top .pm-pick")),
             chev: at(document.querySelector('.tracker-cell[data-phase-id="pcp3"] .tracker-disc')),
             head: at(document.querySelector('.tracker-project[data-project-id="pb"] .tracker-phead')),
-            play: at(document.querySelector(".topbar .bar-btn:has(.play-glyph)")),
+            play: at(document.querySelector(".topbar .bar-btn:is(:has(.play-glyph), .tb-play)")),
             dots: at(document.querySelector(".tracker-present > .pm-bottom .pm-dots")),
             panel: at(document.querySelector(".ram-panel.pm-menu")),
           },
@@ -32409,17 +32497,18 @@ const trackerPresent = await (async () => {
     checks.push([`31 R4 (the review, P5-DOCK-OVERFLOW): the open dock's row and both switches inside its clip and each switch hit at its centre at every size — ${r4.sizes.map((s) => `${s.kind} ${s.w} @${s.fs}: em ${Math.round(s.dockEm * 100) / 100}/${s.paneEm}, clip ${s.clip.join("–")}, row ${s.row.join("–")}, switches ${s.tg.map((t) => `${t.x.join("–")}${t.hit ? "" : " MISSED"}`).join(" ")}`).join("; ")}; the dock's em the tracker's where the row fits (${uncapped.every((s) => s.dockEm === s.paneEm)}) and capped by the bottom area where it does not (${capped.every((s) => s.dockEm < s.paneEm)}); 44 / 14 em tall open as closed${r4.miss.length ? ` — MISS ${JSON.stringify(r4.miss)}` : ""}`, !!r4.ok]);
 
     // ---- R5 (the review, PM-PLAY-PRESSED-HOVER): Play's colour ----------------------------------------------------------
-    // The desktop page: presenting, Play under the pointer in the accent with its colour's transition 0s, at rest the
-    // accent with 200 ms `ease`; left, under the pointer the text colour (0s), at rest the dim (200 ms `ease`); the
-    // focus button (another TopBar button) with no transition, as it shipped.
+    // The desktop page: presenting, Play under the pointer in its pressed colour with its colour's transition 0s, at rest
+    // that colour with 200 ms `ease`; left, under the pointer white (0s), at rest its rest colour (200 ms `ease`). Since
+    // the 2026-12-19 toolbar pills the pressed colour is the mockup's #0055FF and the rest colour white, and every pill
+    // button fades its colour back the same way — the focus button too.
     const r5 = {};
     {
       const pg = await deskPage(LAYOUT_NODES);
       await park(pg);
       const playOf = () => pg.evaluate(() => {
-        const p = document.querySelector(".topbar .bar-btn:has(.play-glyph)");
+        const p = document.querySelector(".topbar .bar-btn:is(:has(.play-glyph), .tb-play)");
         const cs = getComputedStyle(p);
-        const other = [...document.querySelectorAll(".topbar .bar-btn")].find((b) => !b.querySelector(".play-glyph"));
+        const other = [...document.querySelectorAll(".topbar .bar-btn")].find((b) => !b.matches(".tb-play") && !b.querySelector(".play-glyph"));
         const probe = document.createElement("span");
         document.body.append(probe);
         const tok = (v) => {
@@ -32450,11 +32539,11 @@ const trackerPresent = await (async () => {
     }
     log.r5 = r5;
     r5.ok =
-      r5.onHover.active && r5.onHover.hovered && r5.onHover.color === r5.onHover.accent && r5.onHover.prop === "color" && r5.onHover.dur === "0s" &&
-      r5.onRest.active && !r5.onRest.hovered && r5.onRest.color === r5.onRest.accent && r5.onRest.prop === "color" && r5.onRest.dur === "0.2s" && r5.onRest.ease === "ease" &&
-      !r5.offHover.active && r5.offHover.hovered && r5.offHover.color === r5.offHover.text && r5.offHover.dur === "0s" &&
-      !r5.offRest.active && !r5.offRest.hovered && r5.offRest.color === r5.offRest.dim && r5.offRest.dur === "0.2s" && r5.offRest.ease === "ease" && r5.offRest.other === "0s";
-    checks.push([`31 R5 (the review, PM-PLAY-PRESSED-HOVER): presenting, Play under the pointer is ${r5.onHover.color} (the accent ${r5.onHover.accent}) with its colour's transition ${r5.onHover.dur}, at rest ${r5.onRest.color} with ${r5.onRest.dur} ${r5.onRest.ease}; left, under the pointer ${r5.offHover.color} (${r5.offHover.dur}), at rest ${r5.offRest.color} (${r5.offRest.dur} ${r5.offRest.ease}); another TopBar button's transition ${r5.offRest.other}`, !!r5.ok]);
+      r5.onHover.active && r5.onHover.hovered && r5.onHover.color === "rgb(0, 85, 255)" && r5.onHover.prop === "color" && r5.onHover.dur === "0s" &&
+      r5.onRest.active && !r5.onRest.hovered && r5.onRest.color === "rgb(0, 85, 255)" && r5.onRest.prop === "color" && r5.onRest.dur === "0.2s" && r5.onRest.ease === "ease" &&
+      !r5.offHover.active && r5.offHover.hovered && r5.offHover.color === "rgb(255, 255, 255)" && r5.offHover.dur === "0s" &&
+      !r5.offRest.active && !r5.offRest.hovered && r5.offRest.color === "rgb(255, 255, 255)" && r5.offRest.dur === "0.2s" && r5.offRest.ease === "ease" && r5.offRest.other === "0.2s";
+    checks.push([`31 R5 (the review, PM-PLAY-PRESSED-HOVER): presenting, Play under the pointer is ${r5.onHover.color} (the toolbar mockup's #0055FF) with its colour's transition ${r5.onHover.dur}, at rest ${r5.onRest.color} with ${r5.onRest.dur} ${r5.onRest.ease}; left, under the pointer ${r5.offHover.color} (${r5.offHover.dur}), at rest ${r5.offRest.color} (${r5.offRest.dur} ${r5.offRest.ease}); another TopBar button's transition ${r5.offRest.other}`, !!r5.ok]);
 
     await dp.close();
     ranToEnd = true;
@@ -33740,6 +33829,15 @@ const checks = [
   ["pill: no transition either way — the row's hover shows it and its leaving hides it at once (0s hovered and at rest; Ryan had the 200ms fade out taken off)", pillHovered.opacity === 1 && pillHovered.dur === "0s" && pillLog.rest.opacity === 0 && pillLog.rest.dur === "0s"],
   ["pill: …the leaving, frame by frame: no frame strictly between 1 and 0, and it ends at 0", pillLog.out.some((v) => v === 0) && pillLog.out.every((v) => v === 0 || v === 1)],
   ["pill: …the reveal, frame by frame: no frame between 0 and 1 — the first frame that changed is 1", pillLog.in.some((v) => v === 1) && pillLog.in.every((v) => v === 0 || v === 1)],
+  ["TopBar: the desktop's buttons sit in TWO pills — ‹ › ⌂ on the left (Home drawn at the root, inert there), the focus sidebar, hide-completed, Templates and Settings on the right — and no button outside them", tbRest.pills.length === 2 && tbRest.loose === 0 && JSON.stringify(tbRest.pills.map((p) => p.btns.map((b) => b.title))) === JSON.stringify([["Back", "Forward", "Home"], ["Show focus sidebar (⌥⇧F)", "Hide completed", "Templates", "Settings"]]) && tbRest.pills[0].btns[2].disabled === true],
+  ["TopBar: every one is an SVG icon (the SPARC Design System's), no text glyph — not ‹, ›, ⚙", tbRest.pills.every((p) => p.btns.every((b) => b.text === "" && !!b.icon && !!b.ink))],
+  ["TopBar: each pill is the row pill's capsule — a white wash of 0.05, fully rounded, 0.854em of the strip's font tall, centred on the strip (the traffic lights' line)", tbRest.pills.every((p) => p.bg === "rgba(255, 255, 255, 0.05)" && p.radius >= p.box.h / 2 && eq(p.box.h, 0.854 * tbRest.em, 0.1) && eq((p.box.t + p.box.b) / 2, tbRest.mid, 0.25))],
+  ["TopBar: the buttons tile each pill edge to edge, and each one's COMPUTED padding is 0.167em above and below, its pill's half-gap on its inner sides (0.52em right, 0.41em left) and 0.33em at the pill's two ends", tbRest.pills.every((p, k) => { const em = tbRest.em, half = (k ? 0.52 : 0.41) * em, y = 0.167 * em, end = 0.33 * em; return p.btns.every((b, i, all) => eq(b.pad[0], y, 0.02) && eq(b.pad[2], y, 0.02) && eq(b.pad[3], i === 0 ? end : half, 0.02) && eq(b.pad[1], i === all.length - 1 ? end : half, 0.02) && eq(b.box.t, p.box.t, 0.05) && eq(b.box.b, p.box.b, 0.05) && eq(b.box.l, i ? all[i - 1].box.r : p.box.l, 0.05)) && eq(p.btns.at(-1).box.r, p.box.r, 0.05); })],
+  ["TopBar: the INK as drawn — every icon centred on its pill's line (±0.3px), 0.167em below its top, 0.33em (±0.05em) inside its ends, and between icons about 1.07em in the right pill and 0.88em in the left (±0.04em)", tbRest.pills.every((p, k) => { const em = tbRest.em, inks = p.btns.map((b) => b.ink), mid = (p.box.t + p.box.b) / 2; const gaps = inks.slice(1).map((n, i) => (n.l - inks[i].r) / em); return inks.every((n) => eq((n.t + n.b) / 2, mid, 0.3)) && p.btns.filter((b) => !/back|fwd/.test(b.icon)).every((b) => eq(b.ink.t - p.box.t, 0.167 * em, 0.08 * em)) && eq((inks[0].l - p.box.l) / em, 0.33, 0.05) && eq((p.box.r - inks.at(-1).r) / em, 0.33, 0.05) && gaps.every((g) => eq(g, k ? 1.075 : 0.88, 0.04)); })],
+  ["TopBar: colours as drawn — the sidebar white, the rest white at 0.5, an inert one 0.2; Templates under the pointer white at once (0s), the rest fading back (0.2s)", (() => { const [L, R] = tbRest.pills; return R.btns[0].color === "rgb(255, 255, 255)" && R.btns.slice(1).every((b) => b.color === "rgba(255, 255, 255, 0.5)" && b.dur === "0.2s") && L.btns.every((b) => b.disabled && b.color === "rgba(255, 255, 255, 0.2)") && JSON.stringify(tbLog.hover) === JSON.stringify(["rgb(255, 255, 255)", "0s"]); })()],
+  ["TopBar: hide-completed is an ICON swap — Eye-Visible to Eye-Hidden, the same grey (no accent) and the same width, so nothing beside it moves", (() => { const a = tbRest.pills[1].btns[1], z = tbLog.eyeOn[1]?.[1]; return a.icon === "tb-icon tb-ico-eye" && !!z && z[0] === "Show completed" && z[1] === "tb-icon tb-ico-eye-hidden" && z[2] === "rgba(255, 255, 255, 0.5)" && eq(z[3], a.box.w, 0.05); })()],
+  ["TopBar: the open pane is an ICON swap too — Sidebar-Closed to Sidebar-Open, white, the same width", (() => { const a = tbRest.pills[1].btns[0], z = tbLog.paneOn[1]?.[0]; return a.icon === "tb-icon tb-ico-sidebar" && !!z && z[0] === "Hide focus sidebar (⌥⇧F)" && z[1] === "tb-icon tb-ico-sidebar-open" && z[2] === "rgb(255, 255, 255)" && eq(z[3], a.box.w, 0.05); })()],
+  ["TopBar: drilled, Back and Home come alive (white at 0.5) and the left pill keeps its width; Home goes home", JSON.stringify(tbLog.drilled) === JSON.stringify([["Back", false, "rgba(255, 255, 255, 0.5)"], ["Forward", true, "rgba(255, 255, 255, 0.2)"], ["Home", false, "rgba(255, 255, 255, 0.5)"]]) && eq(tbLog.drilledW, tbRest.pills[0].box.r - tbRest.pills[0].box.l, 0.05) && tbLog.homed === true],
   ["arrows: a click puts the caret in the clicked row", arrows.startedIn === "A checkbox child"],
   ["arrows: ↓ steps over a nested divider", arrows.downOverNested === "After the nested divider"],
   ["arrows: ↑ steps back over it", arrows.upOverNested === "A checkbox child"],
@@ -33973,6 +34071,7 @@ console.log("prompt  :", JSON.stringify(prompt));
 console.log("bullet  :", JSON.stringify(bullet));
 console.log("ink     :", JSON.stringify(inkOffsets), "(px from the row centre: the SVG icons' ink)");
 console.log("pill    :", JSON.stringify(pillLog));
+console.log("topbar  :", JSON.stringify({ ...tbLog, rest: tbLog.rest.pills.map((p) => ({ h: +p.box.h.toFixed(2), btns: p.btns.map((b) => [b.title, b.icon, b.color, b.pad.map((v) => +v.toFixed(2))]) })) }));
 console.log("arrows  :", JSON.stringify(arrows));
 console.log("sweep   :", JSON.stringify({ sweepSiblings, sweepClamp, sweepUp, sweepFromEditor, sweepFromBackground, glyphDrag }));
 console.log("end sel :", JSON.stringify({ selBeforeButton, afterButtonPress, memberGlyphDrag, afterArrowDown, afterArrowUp, boldCall, foldCall, convertCall, afterDelete }));

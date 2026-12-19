@@ -18,6 +18,15 @@ import { togglePresentation, usePresenting } from "../state/presentation";
 import { templateEditorOpen } from "../state/templateEditor";
 import { useTrackerPaneShown } from "./ProjectTracker";
 import { RedoGlyph, UndoGlyph } from "./stripGlyphs";
+import { IconArrowUpCurved } from "../icons/IconArrowUpCurved";
+import { IconEyeHidden } from "../icons/IconEyeHidden";
+import { IconEyeVisible } from "../icons/IconEyeVisible";
+import { IconGear } from "../icons/IconGear";
+import { IconHome } from "../icons/IconHome";
+import { IconPlay } from "../icons/IconPlay";
+import { IconPrompt } from "../icons/IconPrompt";
+import { IconSidebarClosed } from "../icons/IconSidebarClosed";
+import { IconSidebarOpen } from "../icons/IconSidebarOpen";
 import {
   FOCUS_DOCK_SWITCHER,
   type FocusPaneLayout,
@@ -288,7 +297,15 @@ function UndoRedo({ ts }: { ts: number }) {
  * prevented, as Templates' is, so the outline's caret is still there for `enterPresentation` to note before
  * it ends the edit. While presenting the strip shows Play alone (the mockup's Presentation.dc.html), pressed
  * — the accent, its glyph filled — at the strip's right end, the strip's own height and left inset (the
- * traffic lights', or the iPadOS window controls') kept; `data-fit-n` counts what renders, Play included. */
+ * traffic lights', or the iPadOS window controls') kept; `data-fit-n` counts what renders, Play included.
+ *
+ * The desktop's buttons sit in two PILLS (`caps.toolbarPills`; Ryan's 2026-12-19 toolbar mockup), drawn
+ * with the SPARC Design System's icons: ‹ › ⌂ on the left (Arrow-Up-Curved turned each way, Home —
+ * always drawn, inert at the outline's root, so the pill never changes width as you drill), and Play,
+ * the focus sidebar, hide-completed, Templates, the sync indicator when it shows and Settings on the
+ * right. The sidebar and the eye change ICON with their state (Sidebar-Open / -Closed, Eye-Hidden /
+ * -Visible) rather than colour; Play turns #0055FF while presenting, when it is the right pill's only
+ * button and the left pill is not drawn. Mobile's strip renders exactly as before. */
 export function TopBar() {
   const drill = useWindowState((s) => s.drill);
   const canBack = useWindowState((s) => s.back.length > 0);
@@ -342,121 +359,131 @@ export function TopBar() {
   // m8: whether the Templates menu is the one up (its trigger is this button).
   const tplEl = useRef<HTMLButtonElement>(null);
   const tplOpen = useMenuOpenFrom(tplEl);
+  const pills = caps.toolbarPills;
 
-  return (
-    <div
-      className="topbar"
-      data-tauri-drag-region={caps.windowDrag ? "deep" : undefined}
-      onMouseDown={caps.windowDrag ? undefined : keepCaretOnBarPress}
-      style={{ fontSize: 16 * ts }}
-      data-fit-n={caps.topbarFitsWindow ? n : undefined}
+  const backBtn = (
+    <button
+      className="bar-btn"
+      disabled={!canBack}
+      onClick={() => navigate(() => s().goBack())}
+      title="Back"
     >
-      <div className="topbar-left">
-        {!present && (
-          <>
-            <button
-              className="bar-btn"
-              disabled={!canBack}
-              onClick={() => navigate(() => s().goBack())}
-              title="Back"
-            >
-              ‹
-            </button>
-            <button
-              className="bar-btn"
-              disabled={!canForward}
-              onClick={() => navigate(() => s().goForward())}
-              title="Forward"
-            >
-              ›
-            </button>
-          </>
-        )}
-        {!present && drill && (
+      {pills ? <IconArrowUpCurved className="tb-icon tb-ico-back" /> : "‹"}
+    </button>
+  );
+  const forwardBtn = (
+    <button
+      className="bar-btn"
+      disabled={!canForward}
+      onClick={() => navigate(() => s().goForward())}
+      title="Forward"
+    >
+      {pills ? <IconArrowUpCurved className="tb-icon tb-ico-fwd" /> : "›"}
+    </button>
+  );
+  const homeBtn = (
+    <button
+      className="bar-btn home"
+      disabled={pills ? !drill : undefined}
+      onClick={() => navigate(() => s().goHome())}
+      title="Home"
+      aria-label="Home"
+    >
+      {pills ? (
+        <IconHome className="tb-icon tb-ico-home" />
+      ) : (
+        <svg
+          width={13 * ts}
+          height={13 * ts}
+          viewBox="0 0 14 14"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="1.2"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        >
+          {/* Outline house: roof, walls, and a door notch. */}
+          <path d="M1.9 6.7 L7 2.1 L12.1 6.7" />
+          <path d="M3.15 5.9 V11.9 H10.85 V5.9" />
+          <path d="M5.7 11.9 V8.4 H8.3 V11.9" />
+        </svg>
+      )}
+    </button>
+  );
+
+  const right = (
+    <>
+      {!present && undo && <UndoRedo ts={ts} />}
+      {presentable && (
+        <button
+          key="play"
+          className={"bar-btn" + (pills ? " tb-primary tb-play" : "") + (present ? " active" : "")}
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={togglePresentation}
+          title={present ? "Leave Presentation Mode" : "Presentation Mode"}
+          aria-label={present ? "Leave Presentation Mode" : "Presentation Mode"}
+          aria-pressed={present}
+        >
+          {pills ? <IconPlay className="tb-icon tb-ico-play" /> : <PlayGlyph size={14 * ts} />}
+        </button>
+      )}
+      {present ? null : FOCUS_DOCK_SWITCHER ? (
+        <>
+          {/* The two-button form — show/hide, plus the dock switcher. Hidden in this app
+              (see FOCUS_DOCK_SWITCHER) but kept as the reference for the iPadOS port. */}
           <button
-            className="bar-btn home"
-            onClick={() => navigate(() => s().goHome())}
-            title="Home"
-            aria-label="Home"
+            className={"bar-btn" + (focusPane ? " active" : "")}
+            onClick={() => s().toggleFocusPane()}
+            title="Focus pane (⌥⇧F)"
           >
-            <svg
-              width={13 * ts}
-              height={13 * ts}
-              viewBox="0 0 14 14"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="1.2"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-            >
-              {/* Outline house: roof, walls, and a door notch. */}
-              <path d="M1.9 6.7 L7 2.1 L12.1 6.7" />
-              <path d="M3.15 5.9 V11.9 H10.85 V5.9" />
-              <path d="M5.7 11.9 V8.4 H8.3 V11.9" />
-            </svg>
+            ★
           </button>
-        )}
-      </div>
-      <div className="topbar-center">
-        {!present && drill && <DrillTitle id={drill} />}
-      </div>
-      <div className="topbar-right">
-        {!present && undo && <UndoRedo ts={ts} />}
-        {presentable && (
           <button
-            key="play"
-            className={"bar-btn" + (present ? " active" : "")}
-            onMouseDown={(e) => e.preventDefault()}
-            onClick={togglePresentation}
-            title={present ? "Leave Presentation Mode" : "Presentation Mode"}
-            aria-label={present ? "Leave Presentation Mode" : "Presentation Mode"}
-            aria-pressed={present}
+            className="bar-btn"
+            onClick={() => s().toggleFocusPaneLayout()}
+            title={
+              focusLayout === "sidebar"
+                ? "Dock focus pane to top"
+                : "Dock focus pane to left"
+            }
+            aria-label="Switch focus pane layout"
           >
-            <PlayGlyph size={14 * ts} />
+            <DockGlyph dock={focusLayout} size={14 * ts} />
           </button>
-        )}
-        {present ? null : FOCUS_DOCK_SWITCHER ? (
-          <>
-            {/* The two-button form — show/hide, plus the dock switcher. Hidden in this app
-                (see FOCUS_DOCK_SWITCHER) but kept as the reference for the iPadOS port. */}
-            <button
-              className={"bar-btn" + (focusPane ? " active" : "")}
-              onClick={() => s().toggleFocusPane()}
-              title="Focus pane (⌥⇧F)"
-            >
-              ★
-            </button>
-            <button
-              className="bar-btn"
-              onClick={() => s().toggleFocusPaneLayout()}
-              title={
-                focusLayout === "sidebar"
-                  ? "Dock focus pane to top"
-                  : "Dock focus pane to left"
-              }
-              aria-label="Switch focus pane layout"
-            >
-              <DockGlyph dock={focusLayout} size={14 * ts} />
-            </button>
-          </>
-        ) : (
-          <button
-            className={"bar-btn" + (paneOpen ? " active" : "")}
-            onClick={onFocusButton}
-            title={`${paneOpen ? "Hide" : "Show"} focus ${paneWord} (⌥⇧F)`}
-            aria-label={`Focus ${paneWord}`}
-            aria-pressed={paneOpen}
-          >
+        </>
+      ) : (
+        <button
+          className={"bar-btn" + (pills ? " tb-primary" : "") + (paneOpen ? " active" : "")}
+          onClick={onFocusButton}
+          title={`${paneOpen ? "Hide" : "Show"} focus ${paneWord} (⌥⇧F)`}
+          aria-label={`Focus ${paneWord}`}
+          aria-pressed={paneOpen}
+        >
+          {pills ? (
+            paneOpen ? (
+              <IconSidebarOpen className="tb-icon tb-ico-sidebar-open" />
+            ) : (
+              <IconSidebarClosed className="tb-icon tb-ico-sidebar" />
+            )
+          ) : (
             <DockGlyph dock={caps.dockByWidth ? focusLayout : "sidebar"} size={14 * ts} />
-          </button>
-        )}
-        {!present && (
-          <>
-            <button
-              className={"bar-btn" + (hideCompleted ? " active" : "")}
-              onClick={() => setHideCompleted(!hideCompleted)}
-              title={hideCompleted ? "Show completed" : "Hide completed"}
-            >
+          )}
+        </button>
+      )}
+      {!present && (
+        <>
+          <button
+            className={"bar-btn" + (hideCompleted ? " active" : "")}
+            onClick={() => setHideCompleted(!hideCompleted)}
+            title={hideCompleted ? "Show completed" : "Hide completed"}
+          >
+            {pills ? (
+              hideCompleted ? (
+                <IconEyeHidden className="tb-icon tb-ico-eye-hidden" />
+              ) : (
+                <IconEyeVisible className="tb-icon tb-ico-eye" />
+              )
+            ) : (
               <svg width={14 * ts} height={14 * ts} viewBox="0 0 14 14">
                 <path
                   d="M1 7 C3 3.5 5 2.5 7 2.5 C9 2.5 11 3.5 13 7 C11 10.5 9 11.5 7 11.5 C5 11.5 3 10.5 1 7 Z"
@@ -469,44 +496,78 @@ export function TopBar() {
                   <line x1="2" y1="12" x2="12" y2="2" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" />
                 )}
               </svg>
-            </button>
-            <button
-              ref={tplEl}
-              className="bar-btn"
-              // Kept off the focus chain, like the ⋯ button: dismissing the menu should leave
-              // the caret where it was. Choosing a template opens the editor, which takes
-              // focus itself.
-              onMouseDown={(e) => e.preventDefault()}
-              onClick={(e) => {
-                // On the Mac, a native NSMenu (Rust builds it from the templates table), popped
-                // under the button's leading edge exactly as the ⋯ menu is; the choice comes
-                // back as a `templates-menu-action` event (App.tsx). On mobile, the in-app
-                // menu from the same model, pinned to the button's right edge at this strip's
-                // scale (state/menus.ts → MenuHost).
-                void openTemplatesMenu(e.currentTarget, ts, { keyboard: keyboardClick(e) }).catch((err) => dbg(`templates menu failed: ${String(err)}`));
-              }}
-              title="Templates"
-              aria-label="Templates"
-              // m8: on mobile it says it opens a menu, and whether that menu is open (the Mac's
-              // native menu is modal, and its DOM stays as it was).
-              aria-haspopup={caps.nativeMenus ? undefined : "menu"}
-              aria-expanded={caps.nativeMenus ? undefined : tplOpen}
-            >
-              <TemplatesGlyph size={14 * ts} />
-            </button>
-            <SyncIndicator scale={ts} />
-            <button
-              className="bar-btn"
-              onClick={() => useSettings.getState().openSettings(true)}
-              title="Settings"
-            >
-              {/* Mobile draws its gear (GearGlyph, V5); the Mac keeps the bare ⚙, which its WebKit
-                  draws as text, exactly as before. */}
-              {caps.drawnGear ? <GearGlyph size={14 * ts} /> : "\u2699"}
-            </button>
-          </>
-        )}
+            )}
+          </button>
+          <button
+            ref={tplEl}
+            className="bar-btn"
+            // Kept off the focus chain, like the ⋯ button: dismissing the menu should leave
+            // the caret where it was. Choosing a template opens the editor, which takes
+            // focus itself.
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={(e) => {
+              // On the Mac, a native NSMenu (Rust builds it from the templates table), popped
+              // under the button's leading edge exactly as the ⋯ menu is; the choice comes
+              // back as a `templates-menu-action` event (App.tsx). On mobile, the in-app
+              // menu from the same model, pinned to the button's right edge at this strip's
+              // scale (state/menus.ts → MenuHost).
+              void openTemplatesMenu(e.currentTarget, ts, { keyboard: keyboardClick(e) }).catch((err) => dbg(`templates menu failed: ${String(err)}`));
+            }}
+            title="Templates"
+            aria-label="Templates"
+            // m8: on mobile it says it opens a menu, and whether that menu is open (the Mac's
+            // native menu is modal, and its DOM stays as it was).
+            aria-haspopup={caps.nativeMenus ? undefined : "menu"}
+            aria-expanded={caps.nativeMenus ? undefined : tplOpen}
+          >
+            {pills ? <IconPrompt className="tb-icon tb-ico-prompt" /> : <TemplatesGlyph size={14 * ts} />}
+          </button>
+          <SyncIndicator scale={ts} />
+          <button
+            className="bar-btn"
+            onClick={() => useSettings.getState().openSettings(true)}
+            title="Settings"
+          >
+            {/* The desktop's pill draws the SPARC Design System's Gear; mobile draws its own
+                (GearGlyph, V5), and a desktop with no pills would keep the bare ⚙ as text. */}
+            {pills ? <IconGear className="tb-icon tb-ico-gear" /> : caps.drawnGear ? <GearGlyph size={14 * ts} /> : "\u2699"}
+          </button>
+        </>
+      )}
+    </>
+  );
+
+  return (
+    <div
+      className="topbar"
+      data-tauri-drag-region={caps.windowDrag ? "deep" : undefined}
+      onMouseDown={caps.windowDrag ? undefined : keepCaretOnBarPress}
+      style={{ fontSize: 16 * ts }}
+      data-fit-n={caps.topbarFitsWindow ? n : undefined}
+    >
+      <div className="topbar-left">
+        {!present &&
+          (pills ? (
+            <div className="tb-pill">
+              {backBtn}
+              {forwardBtn}
+              {homeBtn}
+            </div>
+          ) : (
+            <>
+              {backBtn}
+              {forwardBtn}
+              {drill && homeBtn}
+            </>
+          ))}
+      </div>
+      <div className="topbar-center">
+        {!present && drill && <DrillTitle id={drill} />}
+      </div>
+      <div className="topbar-right">
+        {pills ? <div className="tb-pill">{right}</div> : right}
       </div>
     </div>
   );
 }
+

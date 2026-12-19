@@ -403,6 +403,9 @@ describe("which idiom answers what (Phase 13)", () => {
     it(`rowActionsPill on ${name}: ${want}`, async () => {
       expect((await capsUnder(dataset)).rowActionsPill).toBe(want);
     });
+    it(`toolbarPills on ${name}: ${want}`, async () => {
+      expect((await capsUnder(dataset)).toolbarPills).toBe(want);
+    });
   }
   // Phase 15 (design-p15 D15.6, D15.10): what keeps an edit and the outline's place across a fold —
   // the phone only; the iPad and the desktop answer false, so their G4-1 and their scrolling are as
