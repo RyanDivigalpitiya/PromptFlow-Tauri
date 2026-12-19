@@ -33052,6 +33052,259 @@ const chipsSec = await (async () => {
 })();
 const chipsChecks = chipsSec.checks;
 
+qaSection("34. the caret always lives somewhere; copied nodes paste as nodes (Ryan, 2026-12-18)");
+// Ryan's 2026-12-18 list: the caret should always be somewhere — Escape is the one way to put it away, and ↑ / ↓
+// bring it back (`restoreCaret`). ⌘4 moves it to the row below, else above (`convertToDivider`); an abandoned
+// EMPTY row pruned by a click away moves it up (`pruneIfEmptyOnDefocus`); ⌫ on an empty FIRST row moves it down
+// (`deleteAndFocusPrev`); Enter on the drill root splits into a child (`forceChild`). And a node selection's ⌘C
+// pastes as NODES into a row that is not a prompt (`lib/nodeClipboard.ts`, `paste_nodes`), as the bullet-list TEXT
+// into a prompt. The stub answers set_kind and delete_node with the store's delta, as the store does, so the rows
+// the caret moves between are the ones the user would see; paste_nodes' placement is cargo's
+// (`paste_nodes_*`), the page's half — what it sends and where the caret goes — is here.
+const caretSec = await (async () => {
+  const checks = [];
+  const log = {};
+  let ranToEnd = false;
+  const pages = [];
+  try {
+    const APP_IMPORT = `window.__PF_APP_IMPORT = (path) => { const hit = performance.getEntriesByType("resource").map((e) => e.name).filter((n) => new URL(n).pathname === path).pop(); return import(hit ?? path); };`;
+    const PERSIST = `localStorage.setItem("pf.win.main", ${JSON.stringify(JSON.stringify({ collapsed: [], hideCompleted: false, fontSize: 14, drill: null, focusPaneExpanded: false, focusPaneLayout: "sidebar", focusSidebarWidth: 260, focusTopHeight: "auto" }))});`;
+    // The store's answers for the two mutations whose RESULT the caret moves through: the kind flip and the delete
+    // arrive as the store's delta, inside the invoke, as the real command emits it.
+    const ANSWERS = `window.__PF_QA_ANSWER = (cmd, args) => {
+      const recs = window.__QA34_RECS;
+      if (cmd === "set_kind" && recs[args.node]) { recs[args.node] = { ...recs[args.node], kind: args.kind }; window.__PF_QA_DELTA([{ type: "upsert", node: recs[args.node] }], "main"); }
+      if (cmd === "delete_node" && recs[args.node]) { delete recs[args.node]; window.__PF_QA_DELTA([{ type: "delete", id: args.node }], "main"); }
+      if (cmd === "paste_nodes" && window.__QA34_PASTE) { const p = window.__QA34_PASTE; window.__QA34_PASTE = null; window.__PF_QA_DELTA([{ type: "upsert", node: p }], "main"); return { newNode: p.id, expand: [], moved: false }; }
+      return undefined;
+    };`;
+    const A_NODES = [
+      node("ka", null, 0, "Alpha", "bulletPoint"),
+      node("kb", null, 1024, "Bravo", "checkbox", { boldRanges: [0, 2] }),
+      node("kc", null, 2048, "Charlie", "bulletPoint"),
+      node("kc1", "kc", 0, "child of Charlie", "checkbox"),
+      node("kd", null, 3072, "Delta", "bulletPoint"),
+      node("kp", null, 4096, "A prompt", "promptDraft"),
+      node("ke", null, 5120, "", "bulletPoint"),
+      node("kf", null, 6144, "Foxtrot", "bulletPoint"),
+      node("kz", null, 7168, "Zulu", "bulletPoint"),
+    ];
+    const B_NODES = [node("kb0", null, 0, "", "bulletPoint"), node("kb1", null, 1024, "One", "bulletPoint"), node("kb2", null, 2048, "Two", "bulletPoint")];
+    const open = async (nodes) => {
+      const pg = await b.newPage({ viewport: { width: 1100, height: 900 }, deviceScaleFactor: 1, colorScheme: "dark" });
+      pages.push(pg);
+      pg.on("pageerror", (e) => errors.push(String(e)));
+      pg.on("console", (m) => {
+        if (m.type() === "error") errors.push(m.text());
+      });
+      await pg.addInitScript(tauriStub, { rev: 1, nodes, canUndo: false, canRedo: false });
+      await pg.addInitScript(`${APP_IMPORT}${PERSIST}${ANSWERS}window.__QA34_RECS = ${JSON.stringify(Object.fromEntries(nodes.map((n) => [n.id, n])))};`);
+      await pg.goto(URL_, { waitUntil: "domcontentloaded" });
+      await pg.waitForSelector(".node-row", { timeout: 15000 });
+      await pg.waitForTimeout(250);
+      return pg;
+    };
+    const settle = async (pg) => {
+      await pg.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+      await pg.waitForTimeout(80);
+    };
+    /** Where the caret is: the live editor's row and offsets, the window's focusId, and whether a selection is up. */
+    const caret = (pg) =>
+      pg.evaluate(async () => {
+        const { selectionOffsets } = await window.__PF_APP_IMPORT("/src/lib/caret.ts");
+        const { useWindowState } = await window.__PF_APP_IMPORT("/src/state/windowState.ts");
+        const ed = document.activeElement;
+        const live = ed?.classList?.contains("node-editor") ? ed : null;
+        const s = live ? selectionOffsets(live) : null;
+        return { row: live?.closest(".node-row")?.dataset.nodeId ?? null, start: s?.start ?? null, focusId: useWindowState.getState().focusId, scrollTop: document.querySelector(".outline-scroll").scrollTop };
+      });
+    const clickRow = async (pg, id) => {
+      await pg.locator(`.node-row[data-node-id="${id}"] .node-text-wrap`).first().click();
+      await settle(pg);
+    };
+    /** An EMPTY row has no text to click: focus it as a click on it would. */
+    const focusRow = async (pg, id) => {
+      await pg.evaluate(async (id) => (await window.__PF_APP_IMPORT("/src/state/windowState.ts")).useWindowState.getState().focusNode(id, "main", { type: "end" }), id);
+      await settle(pg);
+    };
+    const mark = (pg) => pg.evaluate(() => window.__PF_QA_CALLS.length);
+    const callsSince = (pg, m, cmd) => pg.evaluate(({ m, cmd }) => window.__PF_QA_CALLS.slice(m).filter((c) => c.cmd === cmd).map((c) => c.args), { m, cmd });
+    const press = async (pg, key) => {
+      await pg.keyboard.press(key);
+      await settle(pg);
+    };
+    const pasteText = (pg, text) =>
+      pg.evaluate((t) => {
+        const ed = document.activeElement;
+        const dt = new DataTransfer();
+        dt.setData("text/plain", t);
+        const ev = new ClipboardEvent("paste", { clipboardData: dt, bubbles: true, cancelable: true });
+        ed.dispatchEvent(ev);
+        return ev.defaultPrevented;
+      }, text);
+
+    // ---- Page B: a fresh window (no caret ever placed), its FIRST row empty.
+    const pb = await open(B_NODES);
+    await press(pb, "ArrowUp");
+    const k1 = await caret(pb);
+    log.k1 = k1;
+    checks.push(["34 K1: a fresh window, nothing focused: ↑ puts the caret at the END of the last row on screen", k1.row === "kb2" && k1.start === 3]);
+    await press(pb, "Escape");
+    const k1b = await caret(pb);
+    await press(pb, "ArrowDown");
+    const k1c = await caret(pb);
+    log.k1b = [k1b, k1c];
+    checks.push(["34 K2: Escape puts the caret away (nothing focused), and ↓ brings it back to the same row and offset", k1b.row === null && k1b.focusId === null && k1c.row === "kb2" && k1c.start === 3]);
+    await focusRow(pb, "kb0");
+    let m = await mark(pb);
+    await press(pb, "Backspace");
+    await settle(pb);
+    const k3 = await caret(pb);
+    const k3del = await callsSince(pb, m, "delete_node");
+    log.k3 = { k3, k3del };
+    checks.push(["34 K3: ⌫ on an EMPTY first row deletes it and the caret goes to the row BELOW, at its start (it used to vanish)", JSON.stringify(k3del) === JSON.stringify([{ node: "kb0" }]) && k3.row === "kb1" && k3.start === 0]);
+
+    // ---- Page A.
+    const pa = await open(A_NODES);
+    // ⌘4: the row becomes a divider; the caret goes to the row below.
+    await clickRow(pa, "kb");
+    m = await mark(pa);
+    await press(pa, "Meta+4");
+    await settle(pa);
+    const k4 = await caret(pa);
+    const k4kind = await callsSince(pa, m, "set_kind");
+    const k4line = await pa.evaluate(() => !!document.querySelector('.node-row[data-node-id="kb"]') && !document.querySelector('.node-row[data-node-id="kb"] .node-text-wrap'));
+    log.k4 = { k4, k4kind, k4line };
+    checks.push(["34 K4: ⌘4 makes the row a divider and the caret goes to the row BELOW, at its start — never out of the outline", JSON.stringify(k4kind) === JSON.stringify([{ node: "kb", kind: "line" }]) && k4line && k4.row === "kc" && k4.start === 0]);
+    // ⌘4 on the LAST row: the row above.
+    await clickRow(pa, "kz");
+    await press(pa, "Meta+4");
+    await settle(pa);
+    const k5 = await caret(pa);
+    log.k5 = k5;
+    checks.push(["34 K5: ⌘4 on the LAST row: the caret goes to the row ABOVE, at its end", k5.row === "kf" && k5.start === 7]);
+    // An abandoned EMPTY row, then a click on the outline's blank background: pruned, and the caret moves UP.
+    await focusRow(pa, "ke");
+    m = await mark(pa);
+    const blank = await pa.evaluate(() => {
+      const sc = document.querySelector(".outline-scroll");
+      const r = sc.getBoundingClientRect();
+      return [r.left + r.width / 2, r.bottom - 20];
+    });
+    await pa.mouse.click(blank[0], blank[1]);
+    await settle(pa);
+    await pa.waitForTimeout(100);
+    const k6 = await caret(pa);
+    const k6del = await callsSince(pa, m, "delete_node");
+    log.k6 = { k6, k6del, blank };
+    checks.push(["34 K6: an EMPTY row left by a click on the blank background is pruned, and the caret moves to the row ABOVE at its end", JSON.stringify(k6del) === JSON.stringify([{ node: "ke" }]) && k6.row === "kp" && k6.start === 8]);
+    // …while a NON-empty row left the same way still puts the caret away (unchanged — a decision for Ryan), and ↓
+    // brings it back where it was.
+    await clickRow(pa, "kd");
+    await pa.evaluate(async () => (await window.__PF_APP_IMPORT("/src/lib/caret.ts")).setSelectionOffsets(document.activeElement, 2));
+    await pa.mouse.click(blank[0], blank[1]);
+    await settle(pa);
+    const k7a = await caret(pa);
+    await press(pa, "ArrowDown");
+    const k7 = await caret(pa);
+    log.k7 = { k7a, k7 };
+    checks.push(["34 K7: a click away from a NON-empty row still leaves nothing focused, and ↓ puts the caret back in that row at its offset", k7a.row === null && k7a.focusId === null && k7.row === "kd" && k7.start === 2]);
+    // The remembered row hidden by a collapse: ↓ lands on its nearest drawn ancestor.
+    await clickRow(pa, "kc1");
+    await press(pa, "Escape");
+    await press(pa, "Meta+Shift+e");
+    await pa.waitForTimeout(400);
+    await press(pa, "ArrowDown");
+    const k8 = await caret(pa);
+    log.k8 = k8;
+    checks.push(["34 K8: the row the caret left, since hidden by a collapse: ↓ puts it on the nearest drawn ancestor, at its end", k8.row === "kc" && k8.start === 7]);
+    await press(pa, "Escape");
+    await press(pa, "Meta+Shift+d");
+    await pa.waitForTimeout(400);
+    // A live editor keeps its own arrows: ↓ inside a row moves to the next row, not back to a remembered one.
+    await clickRow(pa, "ka");
+    await press(pa, "ArrowDown");
+    const k9 = await caret(pa);
+    log.k9 = k9;
+    checks.push(["34 K9: with a row being edited, ↓ is the editor's (to the next row), never a restore", k9.row === "kb" || k9.row === "kc"]);
+
+    // ---- Copy and paste.
+    // A node selection (Alpha → Charlie, so Charlie's child rides along), ⌘C: the pasteboard's text is the list,
+    // and the nodes are kept beside it.
+    await clickRow(pa, "ka");
+    await pa.locator('.node-row[data-node-id="kc"] .node-text-wrap').first().click({ modifiers: ["Shift"] });
+    await settle(pa);
+    const written = [];
+    await pa.exposeFunction("__qa34Write", (t) => written.push(t));
+    await pa.evaluate(() => {
+      navigator.clipboard.writeText = (t) => {
+        window.__qa34Write(t);
+        return Promise.resolve();
+      };
+    });
+    await press(pa, "Meta+c");
+    await pa.waitForTimeout(100);
+    const kept = await pa.evaluate(() => JSON.parse(localStorage.getItem("pf.nodeClipboard") ?? "null"));
+    const listText = "- Alpha\n- Charlie\n  - child of Charlie";
+    log.copy = { written, kept: kept && { text: kept.text, trees: kept.trees.map((t) => [t.text, t.kind, t.children.length]) } };
+    // Bravo is a divider by now (K4), so the list has no row of its own for it.
+    checks.push(["34 P1: ⌘C on a node selection writes the indented bullet list and keeps the nodes — kind, runs and subtree — for a paste", written.at(-1) === listText && kept?.text === listText && JSON.stringify(kept.trees.map((t) => [t.text, t.kind, t.children.length])) === JSON.stringify([["Alpha", "bulletPoint", 0], ["Bravo", "line", 0], ["Charlie", "bulletPoint", 1]]) && kept.trees[2].children[0].kind === "checkbox"]);
+    // Into a bullet row: NODES, below it, and the caret to the pasted row the store names.
+    await press(pa, "Escape");
+    await clickRow(pa, "kf");
+    m = await mark(pa);
+    await pa.evaluate(() => {
+      window.__QA34_PASTE = { ...window.__QA34_RECS.kf, id: "kpasted", text: "Alpha", position: 6500 };
+    });
+    const prevented = await pasteText(pa, listText);
+    await settle(pa);
+    const pasted = await callsSince(pa, m, "paste_nodes");
+    const sentText = await callsSince(pa, m, "set_text");
+    const p2 = await caret(pa);
+    log.p2 = { pasted: pasted.map((a) => ({ ...a, trees: a.trees.map((t) => t.text) })), sentText, p2 };
+    checks.push(["34 P2: ⌘V of those nodes into a bullet row pastes NODES below it (one paste_nodes, nothing typed into the row), and the caret goes to the end of the pasted row", prevented && pasted.length === 1 && pasted[0].target === "kf" && JSON.stringify(pasted[0].trees.map((t) => t.text)) === JSON.stringify(["Alpha", "Bravo", "Charlie"]) && pasted[0].expandedInWindow === true && pasted[0].hideCompleted === false && pasted[0].forceChild === false && sentText.length === 0 && p2.row === "kpasted" && p2.start === 5]);
+    // Into a prompt: the list as TEXT.
+    await clickRow(pa, "kp");
+    m = await mark(pa);
+    await pasteText(pa, listText);
+    await settle(pa);
+    const p3n = await callsSince(pa, m, "paste_nodes");
+    const p3t = await callsSince(pa, m, "set_text");
+    log.p3 = { p3n, p3t: p3t.map((a) => a.text) };
+    checks.push(["34 P3: the same paste into a PROMPT's text is the bullet list as text, no nodes", p3n.length === 0 && p3t.length === 1 && p3t[0].text.includes(listText)]);
+    // Text that is not the copy (copied since, elsewhere): a text paste, as before.
+    await clickRow(pa, "kd");
+    m = await mark(pa);
+    await pasteText(pa, "- Alpha\nsomething else");
+    await settle(pa);
+    const p4n = await callsSince(pa, m, "paste_nodes");
+    const p4t = await callsSince(pa, m, "set_text");
+    checks.push(["34 P4: a pasteboard whose text is not the copy's pastes as text (nothing copied in PromptFlow since was kept)", p4n.length === 0 && p4t.length === 1 && p4t[0].text.includes("something else")]);
+
+    // ---- Enter on the drill root splits into a CHILD (forceChild), even childless.
+    await pa.evaluate(async () => {
+      const { useWindowState } = await window.__PF_APP_IMPORT("/src/state/windowState.ts");
+      useWindowState.getState().clearFocus();
+      useWindowState.getState().drillIn("kd");
+    });
+    await settle(pa);
+    await clickRow(pa, "kd");
+    await press(pa, "End");
+    m = await mark(pa);
+    await press(pa, "Enter");
+    const e1 = await callsSince(pa, m, "commit_new_node");
+    log.e1 = e1;
+    checks.push(["34 E1: Enter on a childless DRILL ROOT asks for a child (forceChild, expanded) — a sibling would render outside the drilled view", e1.length === 1 && e1[0].node === "kd" && e1[0].forceChild === true && e1[0].expandedInWindow === true]);
+    ranToEnd = true;
+  } catch (err) {
+    log.aborted = String(err?.stack ?? err).slice(0, 600);
+  }
+  for (const pg of pages) await pg.close().catch(() => {});
+  checks.push([`34: every step of the section ran to its end${log.aborted ? ` (aborted: ${log.aborted})` : ""}`, ranToEnd]);
+  return { checks, log };
+})();
+const caretChecks = caretSec.checks;
+
 // ---- Report ------------------------------------------------------------------
 qaSection('Report');
 const eq = (a, b, tol = 0.6) => Math.abs(a - b) <= tol;
@@ -33306,6 +33559,7 @@ const checks = [
   ...trackerPresentChecks,
   ...typingChecks,
   ...chipsChecks,
+  ...caretChecks,
   ["no page errors" + (errors.length ? `: ${JSON.stringify(errors.slice(0, 3))}` : ""), errors.length === 0],
 ];
 console.log("\nrest    :", JSON.stringify(rest));
@@ -33378,6 +33632,7 @@ console.log("labels  :", JSON.stringify(trackerLabels.log));
 console.log("present :", JSON.stringify(trackerPresent.log));
 console.log("typing  :", JSON.stringify(typing.log));
 console.log("chips   :", JSON.stringify(chipsSec.log));
+console.log("caret   :", JSON.stringify(caretSec.log));
 if (errors.length) console.log("errors  :", errors.slice(0, 5));
 console.log();
 let failed = 0;

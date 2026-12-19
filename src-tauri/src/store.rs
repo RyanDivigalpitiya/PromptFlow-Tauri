@@ -4,7 +4,7 @@ use crate::model::{
 use crate::persist;
 use promptflow_core::tracker;
 use rusqlite::Connection;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
@@ -190,6 +190,29 @@ pub struct MutationOut {
     pub new_node: Option<Uuid>,
     pub expand: Vec<Uuid>,
     pub moved: bool,
+}
+
+/// One node of a NODE paste (`Store::paste_nodes`): what a copy of a selection or a row's
+/// subtree carries (`src/lib/nodeClipboard.ts`), snapshotted at the copy. Content and kind
+/// only — never an id, a pin, a stage, a pane place or a Project Tracker flag: a paste is a
+/// new node with the copied words, not a second identity of the old one.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PasteNode {
+    pub text: String,
+    #[serde(default)]
+    pub note: String,
+    pub kind: NodeKind,
+    #[serde(default)]
+    pub is_completed: bool,
+    #[serde(default)]
+    pub bold_ranges: Vec<i64>,
+    #[serde(default)]
+    pub italic_ranges: Vec<i64>,
+    #[serde(default)]
+    pub underline_ranges: Vec<i64>,
+    #[serde(default)]
+    pub children: Vec<PasteNode>,
 }
 
 // MARK: - Undo machinery
@@ -1175,8 +1198,14 @@ impl Store {
     }
 
     /// The kind a new FIRST child of `node` inherits: the kind of the top child the user can
-    /// SEE (with hide-completed on, the first non-completed child), falling back to the raw
-    /// first child, then the parent. Shared by Enter and the row's "+" (same rule, one place).
+    /// SEE (with hide-completed on, the first non-completed child), falling back to the
+    /// parent's own kind. Shared by Enter and the row's "+" (same rule, one place).
+    ///
+    /// The fallback is the PARENT, never a hidden child (Ryan, 2026-12-18): with every child
+    /// completed and hidden the user sees no list to match, and copying the kind of a row
+    /// they cannot see is exactly what this rule exists to prevent — Enter on a task whose
+    /// subtasks are all done and hidden used to make a BULLET when the first done subtask
+    /// was one.
     fn top_child_kind(&self, node: Uuid, hide_completed: bool) -> NodeKind {
         let kids = self.ordered_children(node);
         let visible_top = if hide_completed {
@@ -1185,9 +1214,29 @@ impl Store {
             kids.first()
         };
         visible_top
-            .or(kids.first())
             .map(|k| self.nodes[k].kind.inheritable())
             .unwrap_or_else(|| self.nodes[&node].kind.inheritable())
+    }
+
+    /// Position for a new node at the top of `parent`'s VISIBLE child list. Without
+    /// hide-completed that is the first child (`first_child_position`). With it, the new
+    /// node goes just above the first child the user can see — AFTER the hidden completed
+    /// rows before it — so a new phase at the top of a list whose first phases are done and
+    /// hidden is numbered after them, not as phase 1 (Ryan, 2026-12-18). Every child hidden:
+    /// after the last of them.
+    fn visible_top_child_position(&mut self, parent: Uuid, hide_completed: bool) -> i64 {
+        if !hide_completed {
+            return self.first_child_position(parent);
+        }
+        let kids = self.ordered_children(parent);
+        match kids.iter().position(|k| !self.nodes[k].is_completed) {
+            Some(0) => self.first_child_position(parent),
+            Some(i) => self.position_after(kids[i - 1]),
+            None => match kids.last() {
+                Some(last) => self.position_after(*last),
+                None => self.first_child_position(parent),
+            },
+        }
     }
 
     // MARK: Mutations (each = one transaction = one undo step = one delta)
@@ -1214,6 +1263,23 @@ impl Store {
         expanded_in_window: bool,
         hide_completed: bool,
     ) -> Result<(Delta, MutationOut), String> {
+        self.commit_new_node_ex(node, before, after, expanded_in_window, hide_completed, false)
+    }
+
+    /// `commit_new_node` with `force_child`: the calling window's DRILL ROOT, whose siblings
+    /// are not rendered, always splits into a first child — as its "+" does
+    /// (`insert_new_node_relative`). Without it Enter on a childless drill root, or one the
+    /// window had collapsed before drilling in, made a sibling outside the drilled view and
+    /// the caret went with it, out of sight.
+    pub fn commit_new_node_ex(
+        &mut self,
+        node: Uuid,
+        before: String,
+        after: String,
+        expanded_in_window: bool,
+        hide_completed: bool,
+        force_child: bool,
+    ) -> Result<(Delta, MutationOut), String> {
         self.ensure(node)?;
         let at = before.encode_utf16().count() as i64;
         let src = &self.nodes[&node];
@@ -1229,9 +1295,10 @@ impl Store {
             r.underline_ranges = under_head;
             stamp_content(r);
         });
-        let mut new_rec = if expanded_in_window && self.has_children(node) {
+        let as_child = force_child || (expanded_in_window && self.has_children(node));
+        let mut new_rec = if as_child {
             let kind = self.top_child_kind(node, hide_completed);
-            let pos = self.first_child_position(node);
+            let pos = self.visible_top_child_position(node, hide_completed);
             NodeRec::new(after, kind, Some(node), pos)
         } else {
             let kind = self.nodes[&node].kind.inheritable();
@@ -1346,7 +1413,7 @@ impl Store {
         let rec = if self.has_children(node) || force_child {
             expand.push(node);
             let kind = self.top_child_kind(node, hide_completed);
-            let pos = self.first_child_position(node);
+            let pos = self.visible_top_child_position(node, hide_completed);
             NodeRec::new(String::new(), kind, Some(node), pos)
         } else {
             let kind = self.nodes[&node].kind.inheritable();
@@ -1365,6 +1432,96 @@ impl Store {
                 ..Default::default()
             },
         ))
+    }
+
+    /// ⌘V of copied NODES into a row being edited (Ryan, 2026-12-18): the trees go where
+    /// Enter would put a new node from `target` — its first children (just above the first
+    /// VISIBLE child, `visible_top_child_position`) when it is an expanded parent or
+    /// `force_child` (the drill root), else its next siblings — in order, subtrees whole.
+    /// An EMPTY target (no text, note or children; not a divider, pin or tracker flag; not
+    /// forced) is REPLACED instead: Enter-then-⌘V must not leave a blank row above the
+    /// paste. One transaction, so one ⌘Z.
+    ///
+    /// `new_node` is where the caret goes: the LAST pasted node in document order that the
+    /// window will draw — not a divider, not completed (or under a completed one) while
+    /// `hide_completed` — so the caret ends where the paste ends, as a text paste's does.
+    /// None when nothing pasted is drawn; the caller keeps its caret then.
+    pub fn paste_nodes(
+        &mut self,
+        target: Uuid,
+        trees: Vec<PasteNode>,
+        expanded_in_window: bool,
+        hide_completed: bool,
+        force_child: bool,
+    ) -> Result<(Delta, MutationOut), String> {
+        self.ensure(target)?;
+        if trees.is_empty() {
+            return Ok((self.empty_delta(), MutationOut::default()));
+        }
+        let has_children = self.has_children(target);
+        let t = &self.nodes[&target];
+        let replace = !force_child
+            && !has_children
+            && t.text.is_empty()
+            && t.note.is_empty()
+            && t.kind != NodeKind::Line
+            && !t.is_highlighted
+            && t.tracker_role.is_none();
+        let as_child = !replace && (force_child || (expanded_in_window && has_children));
+        let parent = if as_child { Some(target) } else { t.parent };
+        self.begin();
+        let mut anchor: Option<Uuid> = None;
+        let mut focus: Option<Uuid> = None;
+        for tree in trees {
+            let pos = match anchor {
+                Some(a) => self.position_after(a),
+                None if as_child => self.visible_top_child_position(target, hide_completed),
+                None => self.position_after(target),
+            };
+            anchor = Some(self.paste_subtree(tree, parent, pos, hide_completed, false, &mut focus));
+        }
+        if replace {
+            self.delete_subtree(target);
+        }
+        let delta = self.commit(None)?;
+        Ok((
+            delta,
+            MutationOut {
+                new_node: focus,
+                expand: if as_child { vec![target] } else { Vec::new() },
+                ..Default::default()
+            },
+        ))
+    }
+
+    /// One pasted node and its subtree, children at 0, GAP, 2·GAP… under it. `hidden`: an
+    /// ancestor in this paste is completed under hide-completed, so nothing below it is drawn.
+    fn paste_subtree(
+        &mut self,
+        n: PasteNode,
+        parent: Option<Uuid>,
+        position: i64,
+        hide_completed: bool,
+        hidden: bool,
+        focus: &mut Option<Uuid>,
+    ) -> Uuid {
+        let mut rec = NodeRec::new(n.text, n.kind, parent, position);
+        rec.note = n.note;
+        rec.is_completed = n.is_completed;
+        rec.completed_at = if n.is_completed { Some(now_ms()) } else { None };
+        rec.bold_ranges = n.bold_ranges;
+        rec.italic_ranges = n.italic_ranges;
+        rec.underline_ranges = n.underline_ranges;
+        let id = rec.id;
+        let hidden = hidden || (hide_completed && n.is_completed);
+        self.insert_new(rec);
+        if !hidden && n.kind != NodeKind::Line {
+            *focus = Some(id);
+        }
+        for (i, child) in n.children.into_iter().enumerate() {
+            self.paste_subtree(child, Some(id), (i as i64) * GAP, hide_completed, hidden, focus);
+        }
+        id
     }
 
     /// Tab: nest `node` under the nearest previous VISIBLE sibling (skipping hidden
@@ -4770,6 +4927,157 @@ mod tests {
         let d = d.new_node.unwrap();
         assert_eq!(s.ordered_children(a), vec![d, c]);
         assert_eq!(s.get(d).unwrap().kind, NodeKind::PromptDraft);
+    }
+
+    /// A parent `p` (bullet) with children `[done1, done2, open, done3]`, the first two and
+    /// the last completed: the shape of a stage whose first phases are finished.
+    fn parent_with_done_children(s: &mut Store) -> (Uuid, [Uuid; 4]) {
+        let p = s.append_root(NodeKind::BulletPoint).unwrap().1.new_node.unwrap();
+        let mut kids = [Uuid::nil(); 4];
+        for (i, k) in kids.iter_mut().enumerate() {
+            let kind = if i == 2 { NodeKind::Checkbox } else { NodeKind::PromptDraft };
+            *k = s.append_child(p, kind).unwrap().1.new_node.unwrap();
+        }
+        for k in [kids[0], kids[1], kids[3]] {
+            s.toggle_completed(k).unwrap();
+        }
+        (p, kids)
+    }
+
+    /// Ryan, 2026-12-18: a new node at the top of a list whose first rows are completed and
+    /// HIDDEN goes after them — a new phase is not phase 1 — by Enter and by the "+" alike.
+    /// With hide-completed off the top is the first child, as before.
+    #[test]
+    fn a_new_top_child_goes_after_the_hidden_completed_rows() {
+        let mut s = mem_store();
+        let (p, [d1, d2, open, d3]) = parent_with_done_children(&mut s);
+        let e = s.commit_new_node(p, "P".into(), String::new(), true, true).unwrap().1.new_node.unwrap();
+        assert_eq!(s.ordered_children(p), vec![d1, d2, e, open, d3]);
+        assert_eq!(s.get(e).unwrap().kind, NodeKind::Checkbox, "the VISIBLE top child's kind");
+        let plus = s.insert_new_node_relative(p, false, true).unwrap().1.new_node.unwrap();
+        assert_eq!(s.ordered_children(p), vec![d1, d2, plus, e, open, d3]);
+        // Hide-completed off: the very first child.
+        let off = s.commit_new_node(p, "P".into(), String::new(), true, false).unwrap().1.new_node.unwrap();
+        assert_eq!(s.ordered_children(p)[0], off);
+        assert_eq!(s.get(off).unwrap().kind, NodeKind::PromptDraft);
+    }
+
+    /// Every child completed and hidden: the new node goes after the last of them and takes
+    /// the PARENT's kind — never the kind of a row the user cannot see (Enter on a task whose
+    /// done subtasks were bullets made a bullet).
+    #[test]
+    fn every_child_hidden_puts_the_new_node_last_with_the_parents_kind() {
+        let mut s = mem_store();
+        let task = s.append_root(NodeKind::Checkbox).unwrap().1.new_node.unwrap();
+        let b1 = s.append_child(task, NodeKind::BulletPoint).unwrap().1.new_node.unwrap();
+        let b2 = s.append_child(task, NodeKind::BulletPoint).unwrap().1.new_node.unwrap();
+        s.toggle_completed(b1).unwrap();
+        s.toggle_completed(b2).unwrap();
+        let n = s.commit_new_node(task, "Task".into(), String::new(), true, true).unwrap().1.new_node.unwrap();
+        assert_eq!(s.ordered_children(task), vec![b1, b2, n]);
+        assert_eq!(s.get(n).unwrap().kind, NodeKind::Checkbox);
+    }
+
+    /// The drill root splits into a first child even when it has no children, or the window
+    /// had it collapsed — its siblings are not drawn, so a sibling took the caret out of view.
+    #[test]
+    fn a_forced_split_makes_a_first_child_of_a_childless_node() {
+        let mut s = mem_store();
+        let a = s.append_root(NodeKind::Checkbox).unwrap().1.new_node.unwrap();
+        let (_, out) = s.commit_new_node_ex(a, "a".into(), "b".into(), false, false, true).unwrap();
+        let b = out.new_node.unwrap();
+        assert_eq!(s.get(b).unwrap().parent, Some(a));
+        assert_eq!(s.get(b).unwrap().kind, NodeKind::Checkbox);
+        assert_eq!(s.get(a).unwrap().text, "a");
+        assert_eq!(s.roots(), vec![a]);
+    }
+
+    fn paste(text: &str, kind: NodeKind, children: Vec<PasteNode>) -> PasteNode {
+        PasteNode {
+            text: text.into(),
+            note: String::new(),
+            kind,
+            is_completed: false,
+            bold_ranges: Vec::new(),
+            italic_ranges: Vec::new(),
+            underline_ranges: Vec::new(),
+            children,
+        }
+    }
+
+    /// ⌘V of copied nodes: after a leaf as its next siblings, subtrees whole, in ONE undo
+    /// step, with the caret to the last pasted row in document order.
+    #[test]
+    fn paste_nodes_lands_below_the_row_in_one_undo_step() {
+        let mut s = mem_store();
+        let a = s.append_root(NodeKind::BulletPoint).unwrap().1.new_node.unwrap();
+        s.set_text(a, "a".into(), None, None, None).unwrap();
+        let z = s.append_root(NodeKind::BulletPoint).unwrap().1.new_node.unwrap();
+        let mut x = paste("x", NodeKind::Checkbox, vec![paste("x1", NodeKind::BulletPoint, vec![])]);
+        x.bold_ranges = vec![0, 1];
+        x.note = "nx".into();
+        let trees = vec![x, paste("y", NodeKind::PromptDraft, vec![])];
+        let (_, out) = s.paste_nodes(a, trees, true, false, false).unwrap();
+        let roots = s.roots();
+        assert_eq!(roots.len(), 4);
+        assert_eq!((roots[0], roots[3]), (a, z));
+        let (px, py) = (s.get(roots[1]).unwrap().clone(), s.get(roots[2]).unwrap().clone());
+        assert_eq!((px.text.as_str(), px.kind, px.note.as_str()), ("x", NodeKind::Checkbox, "nx"));
+        assert_eq!(px.bold_ranges, vec![0, 1]);
+        assert_eq!((py.text.as_str(), py.kind), ("y", NodeKind::PromptDraft));
+        let kids = s.ordered_children(px.id);
+        assert_eq!(kids.len(), 1);
+        assert_eq!(s.get(kids[0]).unwrap().text, "x1");
+        assert_eq!(out.new_node, Some(py.id), "the caret goes to the last pasted row");
+        assert!(out.expand.is_empty());
+        s.undo().unwrap();
+        assert_eq!(s.roots(), vec![a, z], "one ⌘Z takes the whole paste back");
+    }
+
+    /// An empty row (Enter, then ⌘V) is REPLACED by the paste, in its place; an expanded
+    /// parent takes the paste as its first VISIBLE children; a pinned empty row is kept.
+    #[test]
+    fn paste_nodes_replaces_an_empty_row_and_fills_an_expanded_parent() {
+        let mut s = mem_store();
+        let a = s.append_root(NodeKind::BulletPoint).unwrap().1.new_node.unwrap();
+        let empty = s.append_root(NodeKind::Checkbox).unwrap().1.new_node.unwrap();
+        let z = s.append_root(NodeKind::BulletPoint).unwrap().1.new_node.unwrap();
+        let (_, out) = s.paste_nodes(empty, vec![paste("x", NodeKind::BulletPoint, vec![])], true, false, false).unwrap();
+        assert!(s.get(empty).is_none(), "the empty row is replaced");
+        let roots = s.roots();
+        assert_eq!(roots.len(), 3);
+        assert_eq!((roots[0], roots[2]), (a, z));
+        assert_eq!(out.new_node, Some(roots[1]));
+
+        let (p, [d1, d2, open, d3]) = parent_with_done_children(&mut s);
+        let (_, out) = s.paste_nodes(p, vec![paste("q", NodeKind::Checkbox, vec![])], true, true, false).unwrap();
+        let q = out.new_node.unwrap();
+        assert_eq!(s.ordered_children(p), vec![d1, d2, q, open, d3]);
+        assert_eq!(out.expand, vec![p]);
+
+        let pinned = s.append_root(NodeKind::BulletPoint).unwrap().1.new_node.unwrap();
+        s.set_highlighted(pinned, true).unwrap();
+        s.paste_nodes(pinned, vec![paste("w", NodeKind::BulletPoint, vec![])], true, false, false).unwrap();
+        assert!(s.get(pinned).is_some(), "a pinned empty row is not replaced");
+    }
+
+    /// The caret skips what the window will not draw: a completed pasted row (and its
+    /// subtree) under hide-completed, and a divider; with nothing drawable, no caret move.
+    #[test]
+    fn paste_nodes_puts_the_caret_on_a_drawn_row() {
+        let mut s = mem_store();
+        let a = s.append_root(NodeKind::BulletPoint).unwrap().1.new_node.unwrap();
+        s.set_text(a, "a".into(), None, None, None).unwrap();
+        let mut done = paste("done", NodeKind::Checkbox, vec![paste("under", NodeKind::BulletPoint, vec![])]);
+        done.is_completed = true;
+        let trees = vec![paste("open", NodeKind::Checkbox, vec![]), done, paste("", NodeKind::Line, vec![])];
+        let (_, out) = s.paste_nodes(a, trees.clone(), false, true, false).unwrap();
+        assert_eq!(s.get(out.new_node.unwrap()).unwrap().text, "open");
+        let roots = s.roots();
+        assert!(s.get(roots[2]).unwrap().is_completed);
+        assert!(s.get(roots[2]).unwrap().completed_at.is_some());
+        let (_, out) = s.paste_nodes(a, trees, false, false, false).unwrap();
+        assert_eq!(s.get(out.new_node.unwrap()).unwrap().text, "under", "hide-completed off: the last row");
     }
 
     #[test]

@@ -383,6 +383,16 @@ describe("which idiom answers what (Phase 13)", () => {
       expect(Object.fromEntries(GATE4.map((k) => [k, c[k]]))).toEqual(want);
     });
   }
+  // Ryan's 2026-12-18 caret fixes: ⌘4's and the prune's caret moves are the desktop's until the mobile pass.
+  for (const [name, dataset, want] of [
+    ["the desktop (no stamp)", {}, true],
+    ["an iPad", { platform: "mobile", idiom: "pad" }, false],
+    ["an iPhone", { platform: "mobile", idiom: "phone" }, false],
+  ] as const) {
+    it(`caretRehomes on ${name}: ${want}`, async () => {
+      expect((await capsUnder(dataset)).caretRehomes).toBe(want);
+    });
+  }
   // Phase 15 (design-p15 D15.6, D15.10): what keeps an edit and the outline's place across a fold —
   // the phone only; the iPad and the desktop answer false, so their G4-1 and their scrolling are as
   // they were.

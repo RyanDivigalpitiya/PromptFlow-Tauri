@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { emit, listen, type UnlistenFn } from "@tauri-apps/api/event";
+import type { ClipNode } from "./nodeClipboard";
 import type { ChromeInsets, Delta, MenuEntry, MutationOut, NodeKind, Snapshot, Stage, TrackerRole } from "./types";
 
 /** Typed wrappers over the Rust store commands. Every mutation's delta arrives back
@@ -15,6 +16,7 @@ export const api = {
     after: string,
     expandedInWindow: boolean,
     hideCompleted: boolean,
+    forceChild = false,
   ) =>
     invoke<MutationOut>("commit_new_node", {
       node,
@@ -22,6 +24,23 @@ export const api = {
       after,
       expandedInWindow,
       hideCompleted,
+      forceChild,
+    }),
+
+  /** ⌘V of copied nodes into the row `target` (`Store::paste_nodes`). */
+  pasteNodes: (
+    target: string,
+    trees: ClipNode[],
+    expandedInWindow: boolean,
+    hideCompleted: boolean,
+    forceChild: boolean,
+  ) =>
+    invoke<MutationOut>("paste_nodes", {
+      target,
+      trees,
+      expandedInWindow,
+      hideCompleted,
+      forceChild,
     }),
 
   appendRoot: (kind?: NodeKind) => invoke<MutationOut>("append_root", { kind }),

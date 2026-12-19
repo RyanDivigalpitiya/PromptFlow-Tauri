@@ -29,6 +29,7 @@ import {
   blockToggleComplete,
   collapseSelectionToCaret,
   copyBlock,
+  restoreCaret,
   dbg,
   deleteBlockAndFocus,
   performRowMenuAction,
@@ -461,6 +462,22 @@ export default function App() {
       if (e.altKey && e.shiftKey && !e.metaKey && !e.ctrlKey && e.code === "KeyF") {
         e.preventDefault();
         s.toggleFocusPane();
+        return;
+      }
+      // A bare ↑ / ↓ with nothing holding the caret brings it back (Ryan, 2026-12-18: Escape is
+      // the one way to put it away) — to the row it was last in, else a row on screen
+      // (`restoreCaret`). A row being edited took its own arrows first; a live node selection
+      // took them in capture; a field anywhere else keeps them, as does a modal.
+      if (
+        (e.key === "ArrowUp" || e.key === "ArrowDown") &&
+        !e.metaKey &&
+        !e.altKey &&
+        !e.ctrlKey &&
+        !e.shiftKey
+      ) {
+        if (!e.defaultPrevented && !e.isComposing && restoreCaret(e.key === "ArrowUp" ? -1 : 1)) {
+          e.preventDefault();
+        }
         return;
       }
       const meta = e.metaKey;

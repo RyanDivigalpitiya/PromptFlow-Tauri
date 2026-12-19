@@ -74,11 +74,38 @@ pub fn commit_new_node(
     after: String,
     expanded_in_window: bool,
     hide_completed: bool,
+    force_child: Option<bool>,
 ) -> Result<MutationOut, String> {
-    let r = state
-        .lock()
-        .unwrap()
-        .commit_new_node(node, before, after, expanded_in_window, hide_completed);
+    let r = state.lock().unwrap().commit_new_node_ex(
+        node,
+        before,
+        after,
+        expanded_in_window,
+        hide_completed,
+        force_child.unwrap_or(false),
+    );
+    run_mutation(&app, &window, r)
+}
+
+/// ⌘V of copied nodes into a row being edited — see `Store::paste_nodes`.
+#[tauri::command]
+pub fn paste_nodes(
+    app: AppHandle,
+    window: WebviewWindow,
+    state: State<StoreState>,
+    target: Uuid,
+    trees: Vec<crate::store::PasteNode>,
+    expanded_in_window: bool,
+    hide_completed: bool,
+    force_child: bool,
+) -> Result<MutationOut, String> {
+    let r = state.lock().unwrap().paste_nodes(
+        target,
+        trees,
+        expanded_in_window,
+        hide_completed,
+        force_child,
+    );
     run_mutation(&app, &window, r)
 }
 

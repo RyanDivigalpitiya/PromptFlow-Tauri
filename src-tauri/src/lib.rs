@@ -696,6 +696,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             commands::snapshot,
             commands::commit_new_node,
+            commands::paste_nodes,
             commands::append_root,
             commands::append_child,
             commands::insert_sibling_after,
