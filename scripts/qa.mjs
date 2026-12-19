@@ -822,6 +822,7 @@ const pillRead = (row) =>
         ink: sh.length ? { l: Math.min(...sh.map((x) => x.left)), t: Math.min(...sh.map((x) => x.top)), r: Math.max(...sh.map((x) => x.right)), b: Math.max(...sh.map((x) => x.bottom)) } : null,
         color: c.color,
         dur: c.transitionDuration,
+        cursor: c.cursor,
       };
     });
     return {
@@ -921,6 +922,7 @@ const tbRead = () =>
             ink: sh.length ? { l: Math.min(...sh.map((x) => x.left)), t: Math.min(...sh.map((x) => x.top)), r: Math.max(...sh.map((x) => x.right)), b: Math.max(...sh.map((x) => x.bottom)) } : null,
             color: c.color,
             dur: c.transitionDuration,
+            cursor: c.cursor,
           };
         }),
       };
@@ -33829,6 +33831,7 @@ const checks = [
   ["pill: no transition either way — the row's hover shows it and its leaving hides it at once (0s hovered and at rest; Ryan had the 200ms fade out taken off)", pillHovered.opacity === 1 && pillHovered.dur === "0s" && pillLog.rest.opacity === 0 && pillLog.rest.dur === "0s"],
   ["pill: …the leaving, frame by frame: no frame strictly between 1 and 0, and it ends at 0", pillLog.out.some((v) => v === 0) && pillLog.out.every((v) => v === 0 || v === 1)],
   ["pill: …the reveal, frame by frame: no frame between 0 and 1 — the first frame that changed is 1", pillLog.in.some((v) => v === 1) && pillLog.in.every((v) => v === 0 || v === 1)],
+  ["pill: the +, zoom and ⋯ take the hand cursor (Ryan, 2026-12-19)", pillHovered.btns.length === 3 && pillHovered.btns.every((b) => b.cursor === "pointer")],
   ["TopBar: the desktop's buttons sit in TWO pills — ‹ › ⌂ on the left (Home drawn at the root, inert there), the focus sidebar, hide-completed, Templates and Settings on the right — and no button outside them", tbRest.pills.length === 2 && tbRest.loose === 0 && JSON.stringify(tbRest.pills.map((p) => p.btns.map((b) => b.title))) === JSON.stringify([["Back", "Forward", "Home"], ["Show focus sidebar (⌥⇧F)", "Hide completed", "Templates", "Settings"]]) && tbRest.pills[0].btns[2].disabled === true],
   ["TopBar: every one is an SVG icon (the SPARC Design System's), no text glyph — not ‹, ›, ⚙", tbRest.pills.every((p) => p.btns.every((b) => b.text === "" && !!b.icon && !!b.ink))],
   ["TopBar: each pill is the row pill's capsule — a white wash of 0.05, fully rounded, 0.854em of the strip's font tall, centred on the strip (the traffic lights' line)", tbRest.pills.every((p) => p.bg === "rgba(255, 255, 255, 0.05)" && p.radius >= p.box.h / 2 && eq(p.box.h, 0.854 * tbRest.em, 0.1) && eq((p.box.t + p.box.b) / 2, tbRest.mid, 0.25))],
@@ -33838,6 +33841,7 @@ const checks = [
   ["TopBar: hide-completed is an ICON swap — Eye-Visible to Eye-Hidden, the same grey (no accent) and the same width, so nothing beside it moves", (() => { const a = tbRest.pills[1].btns[1], z = tbLog.eyeOn[1]?.[1]; return a.icon === "tb-icon tb-ico-eye" && !!z && z[0] === "Show completed" && z[1] === "tb-icon tb-ico-eye-hidden" && z[2] === "rgba(255, 255, 255, 0.5)" && eq(z[3], a.box.w, 0.05); })()],
   ["TopBar: the open pane is an ICON swap too — Sidebar-Closed to Sidebar-Open, white, the same width", (() => { const a = tbRest.pills[1].btns[0], z = tbLog.paneOn[1]?.[0]; return a.icon === "tb-icon tb-ico-sidebar" && !!z && z[0] === "Hide focus sidebar (⌥⇧F)" && z[1] === "tb-icon tb-ico-sidebar-open" && z[2] === "rgb(255, 255, 255)" && eq(z[3], a.box.w, 0.05); })()],
   ["TopBar: drilled, Back and Home come alive (white at 0.5) and the left pill keeps its width; Home goes home", JSON.stringify(tbLog.drilled) === JSON.stringify([["Back", false, "rgba(255, 255, 255, 0.5)"], ["Forward", true, "rgba(255, 255, 255, 0.2)"], ["Home", false, "rgba(255, 255, 255, 0.5)"]]) && eq(tbLog.drilledW, tbRest.pills[0].box.r - tbRest.pills[0].box.l, 0.05) && tbLog.homed === true],
+  ["TopBar: every live button takes the hand cursor and an inert one keeps the arrow — at the root ‹ › ⌂ the arrow, drilled ‹ and ⌂ the hand (Ryan, 2026-12-19)", (() => { const want = (b) => b.cursor === (b.disabled ? "default" : "pointer"); return [tbRest, tbDrilled].every((t) => t.pills.length === 2 && t.pills.every((p) => p.btns.length > 0 && p.btns.every(want))) && tbRest.pills[0].btns.every((b) => b.disabled) && tbDrilled.pills[0].btns.filter((b) => !b.disabled).length === 2; })()],
   ["arrows: a click puts the caret in the clicked row", arrows.startedIn === "A checkbox child"],
   ["arrows: ↓ steps over a nested divider", arrows.downOverNested === "After the nested divider"],
   ["arrows: ↑ steps back over it", arrows.upOverNested === "A checkbox child"],

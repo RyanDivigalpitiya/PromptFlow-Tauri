@@ -463,6 +463,7 @@ body {
   height: auto;
   padding: var(--tb-pad-y) var(--tb-pad-x);
   border-radius: 0;
+  cursor: pointer; /* the hand, as on the row pill (Ryan, 2026-12-19); an inert button keeps the arrow */
   transition: color 200ms ease;
 }
 
@@ -490,6 +491,7 @@ body {
 .topbar .tb-pill .bar-btn:disabled {
   opacity: 1;
   color: rgba(255, 255, 255, 0.2);
+  cursor: default;
 }
 
 .topbar .tb-pill .bar-btn.tb-play.active,
@@ -1733,6 +1735,7 @@ body {
   padding: var(--row-pill-pad);
   border-radius: 0;
   color: rgba(255, 255, 255, 0.65);
+  cursor: pointer; /* the hand (Ryan, 2026-12-19); the app's own default is the arrow */
   transition: color 200ms ease;
 }
 
