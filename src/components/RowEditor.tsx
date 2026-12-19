@@ -55,6 +55,7 @@ import {
   convertToDivider,
   deleteAndFocusPrev,
   moveFocused,
+  noteCaret,
   noteCaretLeaving,
   pasteNodesBelow,
   performDecision,
@@ -493,7 +494,11 @@ export const RowEditor = memo(function RowEditor(p: RowEditorProps) {
     const onSelection = () => {
       const ed = edRef.current;
       const at = ed && document.activeElement === ed ? selectionOffsets(ed) : null;
-      if (at) lastSel.current = at.start;
+      if (at) {
+        lastSel.current = at.start;
+        // Kept live, so a zoom, Back / Forward or a sheet's close puts the caret back right here.
+        noteCaret(p.nodeId, at.start);
+      }
     };
     document.addEventListener("selectionchange", onSelection);
     return () => {
@@ -1129,6 +1134,7 @@ export const NoteEditor = memo(function NoteEditor(p: {
   const taRef = useRef<HTMLTextAreaElement | null>(null);
   const [local, setLocal] = useState<string | null>(null);
   const focusEpoch = useWindowState((s) => (p.isNoteFocused ? s.focusEpoch : 0));
+  const caretIntent = useWindowState((s) => (p.isNoteFocused ? s.caretIntent : null));
 
   useEffect(() => {
     if (p.isNoteFocused) setLocal((cur) => cur ?? mirror.get(p.nodeId)?.note ?? "");
@@ -1140,7 +1146,11 @@ export const NoteEditor = memo(function NoteEditor(p: {
     const ta = taRef.current;
     if (!ta) return;
     if (document.activeElement !== ta) ta.focus({ preventScroll: true });
-    ta.setSelectionRange(ta.value.length, ta.value.length);
+    // The caret where it was asked for: ↑ / ↓ or a closed sheet bring it back to its old offset.
+    const len = ta.value.length;
+    const at = caretIntent?.type === "at" ? Math.min(caretIntent.offset, len) : caretIntent?.type === "start" ? 0 : len;
+    ta.setSelectionRange(at, at);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [p.isNoteFocused, focusEpoch]);
 
   if (!rec) return null;
@@ -1173,9 +1183,13 @@ export const NoteEditor = memo(function NoteEditor(p: {
               s.focusNode(p.nodeId, "main", { type: "end" });
             }
           }}
-          onBlur={() => {
+          onSelect={(e) => noteCaret(p.nodeId, e.currentTarget.selectionStart, "note")}
+          onBlur={(e) => {
             const s = useWindowState.getState();
-            if (s.focusId === p.nodeId && s.focusField === "note") s.clearFocus();
+            if (s.focusId === p.nodeId && s.focusField === "note") {
+              noteCaretLeaving(p.nodeId, e.currentTarget.selectionStart, "note");
+              s.clearFocus();
+            }
           }}
           // Same gate as the main editor above — spellCheck={false} would disable
           // macOS Text Replacement in notes too — on the desktop. On iOS,

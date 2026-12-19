@@ -30,11 +30,17 @@ import {
   collapseSelectionToCaret,
   copyBlock,
   restoreCaret,
+  caretOnDeleted,
   dbg,
   deleteBlockAndFocus,
+  drillInto,
+  installCaretKeeper,
+  navigate,
+  notePress,
   performRowMenuAction,
   setCollapsed,
   setCollapsedAll,
+  zoomOut,
 } from "./state/controller";
 import { askOpen } from "./state/ask";
 import { closeMenus } from "./state/menus";
@@ -265,13 +271,19 @@ export default function App() {
     });
   }, []);
 
-  // Deleted nodes must never linger as focus/drill/history targets.
+  // Deleted nodes must never linger as focus/drill/history targets. The caret's own row first: it
+  // moves to the row above while the outline still draws the deleted one (`caretOnDeleted`).
   useEffect(() => {
-    return mirror.onDeleted((ids) => {
+    return mirror.onDeleted((ids, prior) => {
+      caretOnDeleted(ids, prior);
       useWindowState.getState().purgeDeleted(ids);
       useFocusPane.getState().purgeDeleted(ids);
     });
   }, []);
+
+  // The caret given back when Settings, the template editor or a tracker label edit closes (Ryan,
+  // 2026-12-18), from the row that opening it took the caret from.
+  useEffect(() => installCaretKeeper(), []);
 
   // A structural change can move/remove selection members — re-resolve.
   useEffect(() => {
@@ -288,11 +300,17 @@ export default function App() {
   }, []);
 
   // A press anywhere outside the selection ends it (see the handler for the two presses
-  // that are exempt). Window-level so it also covers the chrome the outline never sees.
+  // that are exempt). Window-level so it also covers the chrome the outline never sees. The same
+  // listener notes the row the caret is in as the press begins, before the press blurs it, so a sheet
+  // that press opens gives the caret back there when it closes (`notePress`): ONE listener, since qa's
+  // TD4 pins the desktop window's press listeners.
   useEffect(() => {
-    window.addEventListener("mousedown", clearSelectionOnOutsidePress, true);
-    return () =>
-      window.removeEventListener("mousedown", clearSelectionOnOutsidePress, true);
+    const onPress = (e: MouseEvent) => {
+      notePress();
+      clearSelectionOnOutsidePress(e);
+    };
+    window.addEventListener("mousedown", onPress, true);
+    return () => window.removeEventListener("mousedown", onPress, true);
   }, []);
 
   // Native row (⋯) menu selections arrive as events from Rust — run them here.
@@ -508,11 +526,18 @@ export default function App() {
         endAnimNow();
         s.resetFont();
       } else if (e.key === "[") {
+        // Back / Forward leave the caret somewhere (`navigate`; Ryan, 2026-12-18).
         e.preventDefault();
-        s.goBack();
+        navigate(() => s.goBack());
       } else if (e.key === "]") {
         e.preventDefault();
-        s.goForward();
+        navigate(() => s.goForward());
+      } else if (!e.altKey && !e.ctrlKey && (e.key === "o" || e.key === "O")) {
+        // ⌘O zooms into the row the caret is in, the caret kept where it is; ⌘⇧O zooms out one
+        // level (Ryan, 2026-12-18). ⌘O with no caret does nothing.
+        e.preventDefault();
+        if (e.shiftKey) zoomOut();
+        else if (s.focusId !== null) drillInto(s.focusId);
       } else if (e.shiftKey && (e.key === "d" || e.key === "D")) {
         e.preventDefault();
         setCollapsedAll(false); // ⌘⇧D expand all (per window)
