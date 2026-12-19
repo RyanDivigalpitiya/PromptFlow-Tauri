@@ -393,6 +393,17 @@ describe("which idiom answers what (Phase 13)", () => {
       expect((await capsUnder(dataset)).caretRehomes).toBe(want);
     });
   }
+  // Ryan's 2026-12-19 mockup: the row's +, zoom and ⋯ in one pill on the desktop; mobile keeps its
+  // slots and finger cells until he says otherwise.
+  for (const [name, dataset, want] of [
+    ["the desktop (no stamp)", {}, true],
+    ["an iPad", { platform: "mobile", idiom: "pad" }, false],
+    ["an iPhone", { platform: "mobile", idiom: "phone" }, false],
+  ] as const) {
+    it(`rowActionsPill on ${name}: ${want}`, async () => {
+      expect((await capsUnder(dataset)).rowActionsPill).toBe(want);
+    });
+  }
   // Phase 15 (design-p15 D15.6, D15.10): what keeps an edit and the outline's place across a fold —
   // the phone only; the iPad and the desktop answer false, so their G4-1 and their scrolling are as
   // they were.

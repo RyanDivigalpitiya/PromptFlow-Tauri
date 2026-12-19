@@ -1487,19 +1487,39 @@ body {
   border-radius: 0.3em;
 }
 
-/* The "+" is a TEXT glyph, and `align-items: center` centres its LINE BOX, not its ink.
-   SF centres `+` on the MATH AXIS, which sits below the font's ascent/descent midpoint,
-   so the bar lands LOW — measured against a divider row (whose rule and handle ARE the
-   row centre, to within 0.05px) at 1.33px low at fontSize 16 and 2.38px at 30, i.e. a
-   constant 0.094em of the button's own font. Corrected with padding-bottom = TWICE that:
-   on a border-box button the padding shrinks the content box from the bottom and the
-   centred line box rises by half of it, so the button's outer box — and therefore its
-   hit area — is untouched (a transform or `position: relative` would move both). In em,
-   so it tracks ⌘+/⌘−. The other cluster glyphs are within half a pixel and are left
-   alone: ⋯ sits 0.024em low (same cause, a third of the offset) and the zoom SVG 0.033em
-   (a different cause — its artwork isn't centred in its own viewBox). */
-.row-action-add {
-  padding-bottom: 0.188em;
+/* The +, zoom and ⋯ are the SPARC Design System's Plus-rounded corners, dot-arrow and
+   3-dot-large icons (Ryan's 2026-12-19 mockup), each sized off ONE icon height, in the
+   button's em, so it rides ⌘+/⌘−: the plus's and the dot-arrow's INK are that tall (the
+   dot-arrow's ink is 28.55 of its viewBox's 30, and 28 of its 29 wide), the dots' ink
+   0.462 of it (the mockup's 103 against the plus's 223), which with the viewBox's 14 over
+   the ink's 13.14 is 0.49 of it for the box and 3.5 times that wide (49 × 14). Each draws
+   its ink centred in its own viewBox to within 0.25 of a unit, so the button's centring
+   centres the ink — no correction like the old text "+"'s (SF put it on the math axis,
+   0.094em low). On the desktop the button's em is the row's (`.row-actions.pill`), on
+   mobile 0.86 of it, the slots' old glyph size. `--row-icon` is declared on `.row-actions`
+   (below) and resolved where it is used, so its em is the icon's. */
+/* `overflow: visible`: each icon's ink reaches its viewBox's edge (the plus's arms, the outer
+   dots), and an inline SVG clips at its box by default — at a fractional position the edge's
+   antialiasing was cut, flattening the last dot's right side. */
+.row-icon {
+  display: block;
+  flex: none;
+  overflow: visible;
+}
+
+.row-icon-add {
+  width: var(--row-icon);
+  height: var(--row-icon);
+}
+
+.row-icon-zoom {
+  width: calc(var(--row-icon) * 29 / 28.55);
+  height: calc(var(--row-icon) * 30 / 28.55);
+}
+
+.row-icon-menu {
+  width: calc(var(--row-icon) * 0.49 * 3.5);
+  height: calc(var(--row-icon) * 0.49);
 }
 
 .chevron svg {
@@ -1522,6 +1542,7 @@ body {
 }
 
 .row-actions {
+  --row-icon: 0.55em;
   display: inline-flex;
   align-items: center;
   opacity: 0;
@@ -1532,6 +1553,47 @@ body {
 .firstline:hover .row-actions,
 .prompt-wrap:hover .row-actions {
   opacity: 1;
+}
+
+/* The desktop's PILL (`caps.rowActionsPill`; Ryan's 2026-12-19 mockup): the +, zoom and ⋯ in
+   one capsule, a fill a step lighter than the page (the mockup's #252526 on #1a1a1b is a
+   white wash of 0.048), the icons the mockup's #D6D6D6 (white at 0.82 there) brightening
+   to white under the pointer. Each button is its icon with EQUAL padding on all four
+   sides, and the buttons tile the pill edge to edge with none of their own: the ink sits
+   one padding from the pill's edge on every side and two between icons — the mockup's
+   proportions (85–92 above and below, 111–119 at the ends, 188–198 between, against an
+   icon of 223) — and the whole pill is a hit area, no dead gaps. The pill sets its height
+   (an icon plus two paddings, 1.01em) and its buttons stretch to it, so the dot-arrow's
+   viewBox, a hair taller than its ink, cannot make it taller. Fully rounded ends.
+   Motion (Ryan's row-hover rule): the reveal is INSTANT and the fade out 200ms — the
+   duration on the base rule, 0s in the hovered state. A divider keeps its own reveal
+   (`.line-content .row-actions`, later in this file: the clip and the fade on one clock). */
+.row-actions.pill {
+  --row-pill-pad: 0.23em;
+  height: calc(var(--row-icon) + 2 * var(--row-pill-pad));
+  align-items: stretch;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.05);
+  transition: opacity 200ms ease;
+}
+
+.firstline:hover .row-actions.pill,
+.prompt-wrap:hover .row-actions.pill {
+  transition-duration: 0s;
+}
+
+.row-actions.pill .row-action {
+  font-size: 1em;
+  height: auto;
+  padding: var(--row-pill-pad);
+  border-radius: 0;
+  color: rgba(255, 255, 255, 0.82);
+  transition: color 200ms ease;
+}
+
+.row-actions.pill .row-action:hover {
+  color: #fff;
+  transition-duration: 0s;
 }
 
 .firstline:hover .chevron,
@@ -1601,6 +1663,12 @@ body {
    row's leading edge at rest. Inside, it is just more content to clip away. */
 .line-actions .row-actions {
   padding-right: 0.45em;
+}
+
+/* …a MARGIN on the pill, whose fill would otherwise run on into the gap. */
+.line-actions .row-actions.pill {
+  padding-right: 0;
+  margin-right: 0.45em;
 }
 
 .line-content .row-actions {

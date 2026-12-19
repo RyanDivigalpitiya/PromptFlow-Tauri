@@ -201,6 +201,14 @@ export const caps: Readonly<{
    * hid them under the finger before its mouseup — and + moves the caret into the new row with
    * the soft keyboard still up. The Mac's mousedown defocuses, as it always has. */
   rowActionsKeepCaret: boolean;
+  /** A row's +, zoom and ⋯ sit in ONE pill (Ryan's 2026-12-19 mockup): a fill a step lighter than
+   * the page, fully rounded ends, each button its icon with equal padding on all four sides, the
+   * buttons tiling it edge to edge — so a prompt's three run along its panel's top edge in one pill
+   * rather than splitting down it. It shows at once on the row's hover and fades out over 200 ms.
+   * The desktop only: mobile keeps its slots (each `disclosureWidth`, or a finger pitch apart in a
+   * regular-width iPad window) and the finger cells laid over them, and takes only the new icons —
+   * the pill there waits for Ryan's word. */
+  rowActionsPill: boolean;
   /** The trailing actions MAY sit a finger pitch apart (gate 4's G4-3): on the iPad
    * (`data-idiom="pad"`) — and then only in a regular-width window, which `useSpacedRowActions`
    * answers. When they do, +, zoom and ⋯, and a parent's chevron before them, sit 44 pt apart
@@ -304,6 +312,7 @@ export const caps: Readonly<{
   paneDrawer: mobile && idiom === "phone",
   menuPin: mobile,
   rowActionsKeepCaret: mobile,
+  rowActionsPill: !mobile,
   spacedRowActions: mobile && idiom === "pad",
   hideKeyEndsEdit: mobile,
   displayMoveKeepsEdit: mobile && idiom === "phone",

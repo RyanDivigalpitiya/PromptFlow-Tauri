@@ -23,21 +23,32 @@ import { useWindowState } from "../state/windowState";
 import { Glyph, useKindMorph } from "./Glyphs";
 import { COMPLETED_OPACITY, NoteEditor, pressRowText, RowEditor } from "./RowEditor";
 import { TrackerChip } from "./TrackerChip";
+import { Icon3DotLarge } from "../icons/Icon3DotLarge";
+import { IconDotArrow } from "../icons/IconDotArrow";
+import { IconPlusRoundedCorners } from "../icons/IconPlusRoundedCorners";
 
 /** Chevron + hover-revealed "+" / zoom / ⋯ hugging the end of the text (the
  * RowTrailingCluster port). Reveal is pure CSS :hover on the first line — no JS
  * hover state, so pointer movement re-renders nothing (the RowHoverBox lesson,
  * solved at the platform level). Everything scales with the row font (⌘+/⌘−):
- * slots via disclosureWidth, glyphs via a scaled SVG size / em font sizes.
+ * slots via disclosureWidth, the chevron via a scaled SVG size, the icons and the pill in em.
  * A LEAF renders no chevron slot at all (SwiftUI parity) so the hover actions
  * hug the last character without a phantom gap.
  *
  * `layout` picks the arrangement, never WHICH buttons exist (that stays per-kind):
  *   • "inline" — one horizontal run after the text (bullets, checkboxes, dividers).
- *   • "prompt" — split down the panel's trailing edge, chevron + zoom + ⋯ flush with
- *     its TOP edge and the "+" flush with its BOTTOM (the panel is many lines tall,
- *     so one centred run had nothing to hug). Spread (`spread`: a regular-width iPad window,
- *     gate 4's G4-3) one run along the TOP edge instead, every slot a finger pitch apart. */
+ *   • "prompt" — on the desktop one run along the panel's TOP edge, the chevron and then the
+ *     pill (`caps.rowActionsPill`). On mobile split down the panel's trailing edge, chevron +
+ *     zoom + ⋯ flush with its TOP edge and the "+" flush with its BOTTOM (the panel is many
+ *     lines tall, so one centred run had nothing to hug); spread (`spread`: a regular-width
+ *     iPad window, gate 4's G4-3) one run along the TOP edge instead, every slot a finger
+ *     pitch apart.
+ *
+ * The +, zoom and ⋯ are the SPARC Design System's Plus-rounded corners, dot-arrow and 3-dot-large
+ * icons (Ryan's 2026-12-19 mockup), sized in em by styles.css (`.row-icon-*`). On the desktop they sit
+ * in ONE pill (`.row-actions.pill`): each button its icon with equal padding on all four sides, the
+ * buttons tiling the pill edge to edge, so no slot width is set here. On mobile each keeps its slot
+ * (`actionW`), which the finger cells are laid over. */
 function TrailingCluster(p: {
   nodeId: string;
   hasChildren: boolean;
@@ -115,46 +126,34 @@ function TrailingCluster(p: {
     ? (e: React.MouseEvent) => e.preventDefault()
     : undefined;
 
+  // The desktop's pill sizes each button by its icon and padding; mobile's slots are a width.
+  const pill = caps.rowActionsPill;
+  const actionStyle = pill ? undefined : { width: actionW };
+  const actionsClass = "row-actions" + (pill ? " pill" : "");
+
   const addBtn = (
     <button
       className="row-action row-action-add"
-      style={{ width: actionW }}
+      style={actionStyle}
       tabIndex={-1}
       onMouseDown={keepCaret}
       onClick={() => void addRelative(p.nodeId)}
       aria-label="Add node"
     >
-      +
+      <IconPlusRoundedCorners className="row-icon row-icon-add" />
     </button>
   );
 
   const zoomBtn = p.isLine ? null : (
     <button
       className="row-action"
-      style={{ width: actionW }}
+      style={actionStyle}
       tabIndex={-1}
       onMouseDown={keepCaret}
       onClick={() => zoomFromRow(p.nodeId)}
       aria-label="Zoom in"
     >
-      {/* Reproduction of the SF Symbol `text.line.2.summary` (SF Symbols can't
-          be referenced by name in a WebKit view — all icons here are inline
-          SVG): two text lines feeding an L-shaped flow arrow. */}
-      <svg
-        width={Math.round(12 * OutlineLayout.scale(p.fontSize))}
-        height={Math.round(11 * OutlineLayout.scale(p.fontSize))}
-        viewBox="0 0 22 20"
-        fill="none"
-        stroke="currentColor"
-        strokeWidth={2}
-        strokeLinecap="round"
-        strokeLinejoin="round"
-      >
-        <line x1="10" y1="5" x2="20" y2="5" />
-        <line x1="10" y1="9.5" x2="16" y2="9.5" />
-        <path d="M5 4 V11 a4 4 0 0 0 4 4 H15" />
-        <path d="M15 11.8 L20.5 15 L15 18.2 Z" fill="currentColor" strokeWidth={1} />
-      </svg>
+      <IconDotArrow className="row-icon row-icon-zoom" />
     </button>
   );
 
@@ -166,7 +165,7 @@ function TrailingCluster(p: {
     <button
       ref={menuEl}
       className="row-action"
-      style={{ width: actionW }}
+      style={actionStyle}
       tabIndex={-1}
       onMouseDown={(e) => {
         // Keep the caret where it is while the native menu is up. WITHOUT this, the
@@ -192,7 +191,7 @@ function TrailingCluster(p: {
       aria-haspopup={caps.nativeMenus ? undefined : "menu"}
       aria-expanded={caps.nativeMenus ? undefined : menuOpen}
     >
-      ⋯
+      <Icon3DotLarge className="row-icon row-icon-menu" />
     </button>
   );
 
@@ -225,6 +224,23 @@ function TrailingCluster(p: {
     );
   }
 
+  // The desktop's prompt: ONE pill along the panel's top edge, after the chevron (Ryan's
+  // 2026-12-19 mockup has one pill; a lone + left at the panel's foot would be a second).
+  if (p.layout === "prompt" && pill) {
+    return (
+      <span className="trailing-cluster prompt-cluster">
+        <span className="cluster-line">
+          {chevron}
+          <span className={actionsClass}>
+            {addBtn}
+            {zoomBtn}
+            {menuBtn}
+          </span>
+        </span>
+      </span>
+    );
+  }
+
   if (p.layout === "prompt") {
     return (
       <span className="trailing-cluster prompt-cluster">
@@ -250,7 +266,7 @@ function TrailingCluster(p: {
     <span className="trailing-cluster" style={{ height: OutlineLayout.lineHeight(p.fontSize) }}>
       {chevron}
       {!bare && (
-        <span className="row-actions" style={actionsStyle}>
+        <span className={actionsClass} style={actionsStyle}>
           {addBtn}
           {zoomBtn}
           {menuBtn}

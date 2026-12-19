@@ -721,54 +721,18 @@ const sampling = topDivider.evaluate(
 await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
 const sweep = await sampling;
 
-// ---- 1b. Divider: the cluster glyphs are INK-centred on the row --------------
-qaSection('1b. Divider: the cluster glyphs are INK-centred on the row');
-// `align-items: center` centres a text glyph's LINE BOX, not its ink, and SF centres
-// "+" on the math axis — below the font's ascent/descent midpoint — so the bar rendered
-// low (1.33px at fontSize 16, measured off a 4x screenshot). The divider row is where it
-// shows: its rule and handle ARE the row centre. Derived here rather than screenshotted,
-// so the harness needs no image library: the exact baseline comes from the font's real
-// ascent/descent (a zero-height inline-block sits ON the baseline, and with
-// line-height:normal the line box IS the content area), and the glyph's ink offset from
-// a 10x canvas rasterization. Cross-checked against pixel analysis of a 4x shot: this
-// reports the ⋯ at +0.338px where the pixels say +0.33.
+// ---- 1b. Divider: the cluster icons are INK-centred on the row --------------
+qaSection('1b. Divider: the cluster icons are INK-centred on the row');
+// The divider row is where an off-centre icon shows: its rule and handle ARE the row centre.
+// Until 2026-12-19 the + and ⋯ were TEXT glyphs, and SF centres "+" on the math axis, below the
+// line box's centre (1.33px low at fontSize 16, corrected in CSS). They are the SPARC Design
+// System's icons now (Ryan's 2026-12-19 mockup), SVG paths whose ink is their geometry: each
+// one's ink is the union of its shapes' boxes, and its centre is read against the row's.
 const inkOffsets = await topDivider.evaluate((el) => {
-  const metrics = (cs) => {
-    const d = document.createElement("div");
-    d.style.cssText = `position:absolute;visibility:hidden;line-height:normal;white-space:nowrap;font:${cs.fontStyle} ${cs.fontWeight} ${cs.fontSize} ${cs.fontFamily}`;
-    d.textContent = "Hxg";
-    const s = document.createElement("span");
-    s.style.cssText = "display:inline-block;width:0;height:0";
-    d.appendChild(s);
-    document.body.appendChild(d);
-    const db = d.getBoundingClientRect(), base = s.getBoundingClientRect().top;
-    d.remove();
-    return { A: base - db.top, D: db.bottom - base };
-  };
-  const inkAboveBaseline = (cs, ch) => {
-    const K = 10, px = parseFloat(cs.fontSize) * K, S = Math.ceil(px * 3);
-    const cv = document.createElement("canvas");
-    cv.width = cv.height = S;
-    const c = cv.getContext("2d");
-    c.font = `${cs.fontStyle} ${cs.fontWeight} ${px}px ${cs.fontFamily}`;
-    c.textBaseline = "alphabetic";
-    c.fillStyle = "#fff";
-    const bl = Math.round(S * 0.7);
-    c.fillText(ch, Math.round(px * 0.5), bl);
-    const d = c.getImageData(0, 0, S, S).data;
-    let top = -1, bot = -1;
-    for (let y = 0; y < S; y++)
-      for (let x = 0; x < S; x++)
-        if (d[(y * S + x) * 4 + 3] > 8) { if (top < 0) top = y; bot = y; break; }
-    return ((bl - top) + (bl - bot)) / 2 / K;
-  };
-  const inkCentreY = (node) => {
-    const cs = getComputedStyle(node), b = node.getBoundingClientRect();
-    const contentMid =
-      (b.top + parseFloat(cs.paddingTop) + b.bottom - parseFloat(cs.paddingBottom)) / 2;
-    const { A, D } = metrics(cs);
-    // lineBoxCentre = baseline − (A−D)/2, independent of line-height.
-    return contentMid + (A - D) / 2 - inkAboveBaseline(cs, node.textContent);
+  const inkCentreY = (btn) => {
+    const shapes = [...btn.querySelectorAll("svg path, svg circle")].map((n) => n.getBoundingClientRect());
+    if (!shapes.length) return NaN;
+    return (Math.min(...shapes.map((r) => r.top)) + Math.max(...shapes.map((r) => r.bottom))) / 2;
   };
   const btn = (l) =>
     [...el.querySelectorAll(".row-action")].find((b) => b.getAttribute("aria-label") === l);
@@ -782,8 +746,11 @@ const inkOffsets = await topDivider.evaluate((el) => {
   };
 });
 
-// ---- 2. Prompt: cluster split down the panel edge ---------------------------
-qaSection('2. Prompt: cluster split down the panel edge');
+// ---- 2. Prompt: one pill along the panel's top edge ---------------------------
+qaSection("2. Prompt: one pill along the panel's top edge");
+// Until 2026-12-19 a prompt's cluster ran DOWN the panel's edge (zoom + ⋯ at its top, the + at its
+// foot). Ryan's mockup puts the three in ONE pill, so on the desktop they run along the top edge,
+// after the chevron (mobile keeps the split: section 21's G4-3 pins it there).
 const promptRow = rowOf("helpful coding agent");
 await promptRow.hover();
 await page.waitForTimeout(300);
@@ -814,7 +781,7 @@ await promptParent.hover();
 await page.waitForTimeout(300);
 await shot("prompt-parent-hover", promptParent);
 
-// A plain bullet is the untouched case: ONE horizontal run hugging the text.
+// A plain bullet: ONE horizontal run hugging the text.
 const bulletRow = rowOf("Press the + at the bottom");
 await bulletRow.hover();
 await page.waitForTimeout(300);
@@ -827,6 +794,84 @@ const bullet = await bulletRow.evaluate((el) => {
   return { btns, textRight: +text.right.toFixed(1), groups: el.querySelectorAll(".cluster-line").length };
 });
 await shot("bullet-hover", bulletRow);
+
+// ---- 2b. The row's pill (Ryan's 2026-12-19 mockup) ---------------------------
+qaSection("2b. The row's pill");
+// One capsule holding the SPARC Design System's Plus-rounded corners, dot-arrow and 3-dot-large
+// icons: a white wash, fully rounded, each button its icon with EQUAL padding on all four sides
+// and the buttons tiling it edge to edge — so the INK sits one padding from the pill's edge on
+// every side (Ryan reads the ink, not the box) and two between icons. Read off the bullet row.
+const pillRead = (row) =>
+  row.evaluate((el) => {
+    const acts = el.querySelector(".row-actions");
+    const a = acts.getBoundingClientRect();
+    const cs = getComputedStyle(acts);
+    const cluster = el.querySelector(".trailing-cluster").getBoundingClientRect();
+    const btns = [...acts.querySelectorAll(".row-action")].map((b) => {
+      const c = getComputedStyle(b);
+      const sh = [...b.querySelectorAll("svg path, svg circle")].map((n) => n.getBoundingClientRect());
+      const r = b.getBoundingClientRect();
+      return {
+        label: b.getAttribute("aria-label"),
+        text: b.textContent.trim(),
+        svg: b.querySelectorAll("svg").length,
+        box: { l: r.left, t: r.top, r: r.right, b: r.bottom },
+        pad: [c.paddingTop, c.paddingRight, c.paddingBottom, c.paddingLeft].map(parseFloat),
+        ink: sh.length ? { l: Math.min(...sh.map((x) => x.left)), t: Math.min(...sh.map((x) => x.top)), r: Math.max(...sh.map((x) => x.right)), b: Math.max(...sh.map((x) => x.bottom)) } : null,
+        color: c.color,
+        dur: c.transitionDuration,
+      };
+    });
+    return {
+      pill: { l: a.left, t: a.top, r: a.right, b: a.bottom, w: a.width, h: a.height },
+      cls: acts.className,
+      bg: cs.backgroundColor,
+      radius: parseFloat(cs.borderRadius),
+      padding: [cs.paddingTop, cs.paddingRight, cs.paddingBottom, cs.paddingLeft].map(parseFloat),
+      opacity: Number(cs.opacity),
+      dur: cs.transitionDuration,
+      clusterMid: (cluster.top + cluster.bottom) / 2,
+      clusterH: cluster.height,
+      btns,
+    };
+  });
+/** Every rAF frame's opacity of the bullet row's pill for `ms`, armed BEFORE the pointer moves
+ * (`:hover` answers only to a real pointer). */
+const pillFrames = (ms) =>
+  bulletRow.evaluate(
+    (el, ms) =>
+      new Promise((resolve) => {
+        const acts = el.querySelector(".row-actions");
+        const out = [];
+        const t0 = performance.now();
+        const tick = () => {
+          out.push(+Number(getComputedStyle(acts).opacity).toFixed(3));
+          if (performance.now() - t0 > ms) return resolve(out);
+          requestAnimationFrame(tick);
+        };
+        requestAnimationFrame(tick);
+      }),
+    ms,
+  );
+const pillHovered = await pillRead(bulletRow);
+const bulletText = await bulletRow.locator(".node-text-wrap").first().boundingBox();
+const zoomBox = await bulletRow.locator('.row-action[aria-label="Zoom in"]').boundingBox();
+await page.mouse.move(zoomBox.x + zoomBox.width / 2, zoomBox.y + zoomBox.height / 2);
+await page.waitForTimeout(300);
+const pillOnZoom = await pillRead(bulletRow);
+await shot("pill-zoom-hover", bulletRow);
+// Out: the pill fades (frames strictly between 0 and 1), and every button's colour has its fade too.
+const pillOutFrames = pillFrames(320);
+await page.mouse.move(5, 5);
+const pillOut = await pillOutFrames;
+const pillRest = await pillRead(bulletRow);
+// In: no frame between — the first frame that has changed is already 1.
+const pillInFrames = pillFrames(200);
+await page.mouse.move(bulletText.x + bulletText.width / 2, bulletText.y + bulletText.height / 2);
+const pillIn = await pillInFrames;
+await page.mouse.move(5, 5);
+await page.waitForTimeout(300);
+const pillLog = { hovered: pillHovered, onZoom: pillOnZoom.btns.map((b) => [b.label, b.color, b.dur]), rest: { opacity: pillRest.opacity, dur: pillRest.dur }, out: pillOut, in: pillIn };
 
 await page.mouse.move(5, 5);
 await page.waitForTimeout(300);
@@ -10200,24 +10245,27 @@ const touch = await (async () => {
 
   // T42 (the desktop half) — every outline control is the same size on the touch page as on the
   // desktop page at the same font (the look unchanged), and none has a ::before on the desktop
-  // page or on the folio before a finger. Since gate 4's G4-3 the trailing +, zoom and ⋯ are the
-  // stated exception: in a regular-width iPad window (the touch page's 1024 px) each is a finger
-  // pitch (44 px) wide, on the desktop its 14 px slot (a compact page keeps the slot: G4-3b's review).
+  // page or on the folio before a finger. The trailing +, zoom and ⋯ are the stated exception: in a
+  // regular-width iPad window (the touch page's 1024 px) each is a finger pitch (44 px) wide with the
+  // row line's height (gate 4's G4-3; a compact page keeps the 14 px slot: G4-3b's review), and since
+  // Ryan's 2026-12-19 mockup the desktop's sit in ONE pill, each its icon with equal padding — sized
+  // by section 2b, so here only: in the pill, one height for the three, shorter than the line.
   const boxesOf = (pg) =>
     pg.evaluate(() => {
       const one = (sel) => {
         const el = document.querySelector(`.outline-scroll ${sel}`);
         if (!el) return null;
         const r = el.getBoundingClientRect();
-        return { w: +r.width.toFixed(2), h: +r.height.toFixed(2), before: getComputedStyle(el, "::before").content };
+        return { w: +r.width.toFixed(2), h: +r.height.toFixed(2), before: getComputedStyle(el, "::before").content, pill: !!el.closest(".row-actions.pill") };
       };
       return { glyph: one(".glyph-slot"), bar: one(".prompt-line-bullet"), chevron: one(".chevron"), add: one(".row-action-add"), zoom: one('.row-action[aria-label="Zoom in"]'), menu: one('.row-action[aria-label="Node menu"]'), addChild: one(".add-child-btn") };
     });
   const t42 = { tp: await boxesOf(tp), D: await boxesOf(D), fp: (await unstamp(fp)) ? await boxesOf(fp) : null };
   const T42_SPREAD = ["add", "zoom", "menu"];
-  const t42Same = Object.keys(t42.tp).every((k) => t42.tp[k] && t42.D[k] && Math.abs(t42.tp[k].h - t42.D[k].h) <= 0.5 && (T42_SPREAD.includes(k) ? Math.abs(t42.tp[k].w - 44) <= 0.5 && Math.abs(t42.D[k].w - 14) <= 0.5 : Math.abs(t42.tp[k].w - t42.D[k].w) <= 0.5));
+  const t42Same =
+    Object.keys(t42.tp).every((k) => t42.tp[k] && t42.D[k] && (T42_SPREAD.includes(k) ? !t42.tp[k].pill && Math.abs(t42.tp[k].w - 44) <= 0.5 && t42.D[k].pill && Math.abs(t42.D[k].h - t42.D.add.h) <= 0.05 && t42.D[k].h < t42.tp[k].h : !t42.D[k].pill && Math.abs(t42.tp[k].h - t42.D[k].h) <= 0.5 && Math.abs(t42.tp[k].w - t42.D[k].w) <= 0.5));
   const noBefore = (set) => !!set && Object.values(set).every((c) => c && (c.before === "none" || c.before === "normal"));
-  checks.push(["touch T42: every outline control (glyph, prompt bar, chevron, add-child) is the same size on the touch page as on the desktop page at the same font — and + / zoom / ⋯ the same height, a finger pitch (44 px) wide on the touch page and their 14 px slot on the desktop (gate 4's G4-3)", t42Same]);
+  checks.push(["touch T42: every outline control (glyph, prompt bar, chevron, add-child) is the same size on the touch page as on the desktop page at the same font — and + / zoom / ⋯ a finger pitch (44 px) wide on the touch page (gate 4's G4-3), with no pill, and on the desktop in its pill (Ryan's 2026-12-19 mockup), the three one height, shorter than the touch page's line-high slots", t42Same]);
   checks.push(["touch T42: …and none has a ::before on the desktop page, or on the folio before a finger", noBefore(t42.D) && noBefore(t42.fp)]);
   log.t42 = t42;
 
@@ -12864,14 +12912,16 @@ const touch = await (async () => {
     if (st.collapsed) await wsDo(tp, "s.toggleCollapse('n1')");
     await unfocus(tp);
   }
-  // The desktop's control: its slots are the Mac's 14 px, a prompt keeps its split column (zoom
-  // and ⋯ over the +, no .spread, no .cluster-rest), and no row carries the spread's numbers.
+  // The desktop's control: since Ryan's 2026-12-19 mockup its +, zoom and ⋯ sit in ONE pill on
+  // every row (no slot width of their own: section 2b sizes them), a prompt's three in one run along
+  // its top edge, no .spread, no .cluster-rest, and no row carries the spread's numbers.
   const g4bD = await listenerPage(NODES, WIN({ fontSize: 14 }));
   const g4bDesk = await g4bD.evaluate(() => {
-    const w = (sel) => [...document.querySelectorAll(sel)].map((el) => +el.getBoundingClientRect().width.toFixed(2));
     const p = document.querySelector('.node-row[data-node-id="n3b"] .prompt-cluster');
     return {
-      widths: [...new Set([...w(".row-action-add"), ...w('.row-action[aria-label="Zoom in"]'), ...w('.row-action[aria-label="Node menu"]')])],
+      slotWidths: [...document.querySelectorAll(".row-action")].filter((b) => b.style.width).length,
+      actions: document.querySelectorAll(".row-actions").length,
+      pills: document.querySelectorAll(".row-actions.pill").length,
       promptLines: p ? [...p.querySelectorAll(":scope > .cluster-line")].map((l) => [...l.querySelectorAll(".row-action")].map((b) => b.getAttribute("aria-label"))) : null,
       spread: document.querySelectorAll(".spread, .cluster-rest").length,
       vars: [...document.querySelectorAll(".node-row")].filter((r) => r.style.getPropertyValue("--pf-act-w")).length,
@@ -12888,7 +12938,7 @@ const touch = await (async () => {
   checks.push(["touch G4-3b: …and the column under a focused prompt's chevron is no button — its own tap region (.cluster-rest), where iOS's approximation re-aims nothing", g4b.chevCol?.length === 3 && g4b.chevCol.every((p) => !/row-action|chevron/.test(p.hit?.cls ?? "") && !!p.ios && /cluster-rest/.test(p.ios.el) && !/row-action|chevron/.test(p.ios.cls))]);
   checks.push(["touch G4-3b: …and on an UNFOCUSED parent (inline, and a prompt) the chevron's slot and the room after it are the chevron's, and the inert actions' slots the forwarder's (focus at the end), hit and approximation alike — in the row's padding over them the row itself, never a button", ["n1-unfocused", "n3b-unfocused"].every((k) => g4b.scan[k].n > 40 && g4b.scan[k].misses === 0)]);
   checks.push(["touch G4-3b: …under a TALL prompt's run the column is its own tap region (.cluster-rest): a hit there is no button, and iOS's approximation does not re-aim it onto one", g4bTallPts.length >= 3 && g4bTall.rest.b - g4bTall.rest.t > 40 && g4bTallPts.every((p) => p.hit && !/row-action|chevron/.test(p.hit.cls) && p.ios && /cluster-rest/.test(p.ios.el) && !/row-action|chevron/.test(p.ios.cls))]);
-  checks.push(["touch G4-3b (desktop): the Mac's cluster is as it was — 14 px slots, a prompt's zoom and ⋯ over its +, no spread class, rest region, room or row numbers", JSON.stringify(g4bDesk.widths) === "[14]" && JSON.stringify(g4bDesk.promptLines) === '[["Zoom in","Node menu"],["Add node"]]' && g4bDesk.spread === 0 && g4bDesk.vars === 0 && g4bDesk.margins === 0]);
+  checks.push(["touch G4-3b (desktop): the Mac's cluster is its pill (Ryan's 2026-12-19 mockup) — every row's +, zoom and ⋯ in one, no slot width, a prompt's three in one run along its top edge — and no spread class, rest region, room or row numbers", g4bDesk.actions > 0 && g4bDesk.pills === g4bDesk.actions && g4bDesk.slotWidths === 0 && JSON.stringify(g4bDesk.promptLines) === '[["Add node","Zoom in","Node menu"]]' && g4bDesk.spread === 0 && g4bDesk.vars === 0 && g4bDesk.margins === 0]);
   checks.push(["touch G4-3b: a finger's tap 14 px off a control's centre toward its neighbour acts as THAT control — the chevron collapses, + adds, zoom drills (from either side), ⋯ opens the menu", g4bTaps["chevron+14"].did === "chevron" && g4bTaps["add+14"].did === "add" && g4bTaps["zoom-14"].did === "zoom" && g4bTaps["zoom+14"].did === "zoom" && g4bTaps["menu-14"].did === "menu"]);
 
   // ---- gate 4 · G4-3 (b), the review: the spread only where the window can afford it -------------
@@ -33670,16 +33720,24 @@ const checks = [
   ["divider hovered: actions faded in", hovered.btns.every((b) => b.opacity === "1")],
   ["divider: clip width interpolates (>4 distinct frames)", new Set(sweep).size > 4],
   ["divider: the rule IS the row centre (the reference the glyphs align to)", Math.abs(inkOffsets.rule) <= 0.1],
-  ["divider: the + is INK-centred on the row, not line-box centred", Math.abs(inkOffsets.plus) <= 0.35],
-  ["prompt: two cluster groups", prompt.groups.length === 2],
-  ["prompt: top group is flush with the panel's top edge", eq(prompt.groups[0].top, prompt.panel.top, 1)],
-  ["prompt: top group is zoom + ⋯", JSON.stringify(prompt.groups[0].buttons) === '["Zoom in","Node menu"]'],
-  ["prompt: bottom group is the +", JSON.stringify(prompt.groups[1].buttons) === '["Add node"]'],
-  ["prompt: + is flush with the panel's bottom edge", eq(prompt.groups[1].bottom, prompt.panel.bottom, 1)],
-  ["prompt: + is LEFT-justified against the panel, not under the ⋯", eq(prompt.groups[1].left, prompt.groups[0].left)],
+  ["divider: the + and the ⋯ are INK-centred on the row (their SVG paths' boxes)", Math.abs(inkOffsets.plus) <= 0.35 && Math.abs(inkOffsets.menu) <= 0.35],
+  ["prompt: ONE cluster group on the desktop (Ryan's 2026-12-19 pill)", prompt.groups.length === 1],
+  ["prompt: the group is flush with the panel's top edge", eq(prompt.groups[0].top, prompt.panel.top, 1)],
+  ["prompt: the group is + then zoom then ⋯", JSON.stringify(prompt.groups[0].buttons) === '["Add node","Zoom in","Node menu"]'],
   ["bullet: one horizontal run, + then zoom then ⋯", JSON.stringify(bullet.btns.map((b) => b.label)) === '["Add node","Zoom in","Node menu"]'],
   ["bullet: the run is one line (all buttons share a top)", new Set(bullet.btns.map((b) => b.top)).size === 1],
   ["bullet: the run hugs the end of the text", bullet.btns[0].top >= 0 && bullet.groups === 0],
+  ["pill: the +, zoom and ⋯ are one capsule — the desktop's `pill`, fully rounded, a white wash of 0.05, no padding of its own", pillHovered.cls === "row-actions pill" && pillHovered.radius >= pillHovered.pill.h / 2 && pillHovered.bg === "rgba(255, 255, 255, 0.05)" && pillHovered.padding.every((v) => v === 0)],
+  ["pill: each is an SVG icon (the SPARC Design System's), no text glyph", pillHovered.btns.length === 3 && pillHovered.btns.every((b) => b.svg === 1 && b.text === "" && !!b.ink)],
+  ["pill: every button's COMPUTED padding is equal on all four sides, and the same on all three", (() => { const p0 = pillHovered.btns[0]?.pad[0]; return p0 > 2 && pillHovered.btns.every((b) => b.pad.every((v) => Math.abs(v - p0) < 0.01)); })()],
+  ["pill: the buttons tile it edge to edge — no gap, the pill's full height", pillHovered.btns.every((b, i, all) => eq(b.box.t, pillHovered.pill.t, 0.05) && eq(b.box.b, pillHovered.pill.b, 0.05) && eq(b.box.l, i ? all[i - 1].box.r : pillHovered.pill.l, 0.05)) && eq(pillHovered.btns[2].box.r, pillHovered.pill.r, 0.05)],
+  ["pill: the INK sits one padding from the pill's edge — the + at its left, top and bottom, the ⋯ at its right — and two paddings between icons", (() => { const [a, z, m] = pillHovered.btns, P = a.pad[0], P2 = 2 * P; return eq(a.ink.l - pillHovered.pill.l, P, 0.5) && eq(a.ink.t - pillHovered.pill.t, P, 0.5) && eq(pillHovered.pill.b - a.ink.b, P, 0.5) && eq(pillHovered.pill.r - m.ink.r, P, 0.5) && eq(z.ink.l - a.ink.r, P2, 0.6) && eq(m.ink.l - z.ink.r, P2, 0.6); })()],
+  ["pill: the + and the dot-arrow's ink are the same height (the mockup's 223 and 225), the dots' 0.46 of it", (() => { const [a, z, m] = pillHovered.btns.map((b) => b.ink.b - b.ink.t); return eq(a, z, 0.4) && eq(m / a, 0.462, 0.03); })()],
+  ["pill: shorter than the row's line and centred on it", pillHovered.pill.h < pillHovered.clusterH && eq((pillHovered.pill.t + pillHovered.pill.b) / 2, pillHovered.clusterMid, 0.25)],
+  ["pill: its icons are the mockup's #D6D6D6 (white at 0.82), and the one under the pointer brightens to white at once (0s) and fades back (0.2s)", pillHovered.btns.every((b) => b.color === "rgba(255, 255, 255, 0.82)" && b.dur === "0.2s") && JSON.stringify(pillLog.onZoom) === JSON.stringify([["Add node", "rgba(255, 255, 255, 0.82)", "0.2s"], ["Zoom in", "rgb(255, 255, 255)", "0s"], ["Node menu", "rgba(255, 255, 255, 0.82)", "0.2s"]])],
+  ["pill: the row's hover shows it at once (hovered duration 0s) and its leaving fades it (0.2s at rest)", pillHovered.opacity === 1 && pillHovered.dur === "0s" && pillLog.rest.opacity === 0 && pillLog.rest.dur === "0.2s"],
+  ["pill: …the FADE OUT, frame by frame: at least three frames strictly between 1 and 0, then 0", pillLog.out.filter((v) => v > 0 && v < 1).length >= 3 && pillLog.out.at(-1) === 0],
+  ["pill: …the reveal, frame by frame: no frame between 0 and 1 — the first frame that changed is 1", pillLog.in.some((v) => v === 1) && pillLog.in.every((v) => v === 0 || v === 1)],
   ["arrows: a click puts the caret in the clicked row", arrows.startedIn === "A checkbox child"],
   ["arrows: ↓ steps over a nested divider", arrows.downOverNested === "After the nested divider"],
   ["arrows: ↑ steps back over it", arrows.upOverNested === "A checkbox child"],
@@ -33911,7 +33969,8 @@ console.log("hover   :", JSON.stringify(hovered));
 console.log("sweep   :", sweep.join(" "));
 console.log("prompt  :", JSON.stringify(prompt));
 console.log("bullet  :", JSON.stringify(bullet));
-console.log("ink     :", JSON.stringify(inkOffsets), "(px from the row centre; + was +1.33 before the padding fix)");
+console.log("ink     :", JSON.stringify(inkOffsets), "(px from the row centre: the SVG icons' ink)");
+console.log("pill    :", JSON.stringify(pillLog));
 console.log("arrows  :", JSON.stringify(arrows));
 console.log("sweep   :", JSON.stringify({ sweepSiblings, sweepClamp, sweepUp, sweepFromEditor, sweepFromBackground, glyphDrag }));
 console.log("end sel :", JSON.stringify({ selBeforeButton, afterButtonPress, memberGlyphDrag, afterArrowDown, afterArrowUp, boldCall, foldCall, convertCall, afterDelete }));
