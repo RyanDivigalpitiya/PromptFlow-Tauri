@@ -488,12 +488,12 @@
     "compared": true
    },
    "ArrowUp": {
-    "prevented": false,
+    "prevented": true,
     "pwKey": "ArrowUp",
     "compared": true
    },
    "ArrowDown": {
-    "prevented": false,
+    "prevented": true,
     "pwKey": "ArrowDown",
     "compared": true
    },

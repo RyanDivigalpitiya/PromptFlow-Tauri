@@ -255,6 +255,15 @@ export const caps: Readonly<{
    * data (D20). Where the pane itself shows is narrower: on the iPad only in a regular-width window
    * (D9), decided at the pane. */
   projectTracker: boolean;
+  /** An edit that a gesture ends with the caret going NOWHERE moves the caret to a neighbouring row
+   * instead (Ryan, 2026-12-18: the caret always lives somewhere, Escape is the one way to put it
+   * away): ⌘4 makes the row a divider and the caret goes to the row below (else above,
+   * `convertToDivider`), and an abandoned EMPTY row pruned by a click away puts it on the row above
+   * (else below, `pruneIfEmptyOnDefocus`). The desktop only until the mobile pass decides it with the
+   * soft keyboard: both focuses come after the store's answer, outside the tap, where iOS shows a
+   * caret with no keyboard — and a tap away is how a finger puts the keyboard down. Mobile keeps the
+   * old ends (no caret). */
+  caretRehomes: boolean;
 }> = Object.freeze({
   nativeMenus: !mobile,
   nativeConfirm: !mobile,
@@ -301,6 +310,7 @@ export const caps: Readonly<{
   outlineAnchor: mobile && idiom === "phone",
   caretFollowSettles: mobile,
   projectTracker: idiom !== "phone",
+  caretRehomes: !mobile,
 });
 
 /** The app background on mobile: solid, no glass (Ryan's brief, 2026-11-11). The

@@ -8,7 +8,7 @@ import { keepCaretOnBarPress, useChromeLeft, useWindowWidth } from "../lib/windo
 import { usePopoverPhase } from "./popover/PopoverTail";
 import { SyncPopover } from "./SyncPopover";
 import { askOpen } from "../state/ask";
-import { dbg, setHideCompleted } from "../state/controller";
+import { dbg, navigate, setHideCompleted } from "../state/controller";
 import { keyboardClick, openTemplatesMenu, useMenuOpenFrom } from "../state/menus";
 import { mirror, nodeVersion, subscribeNode, subscribeUndo, undoVersionNow } from "../state/mirror";
 import { useSettings } from "../state/settings";
@@ -357,7 +357,7 @@ export function TopBar() {
             <button
               className="bar-btn"
               disabled={!canBack}
-              onClick={() => s().goBack()}
+              onClick={() => navigate(() => s().goBack())}
               title="Back"
             >
               ‹
@@ -365,7 +365,7 @@ export function TopBar() {
             <button
               className="bar-btn"
               disabled={!canForward}
-              onClick={() => s().goForward()}
+              onClick={() => navigate(() => s().goForward())}
               title="Forward"
             >
               ›
@@ -375,7 +375,7 @@ export function TopBar() {
         {!present && drill && (
           <button
             className="bar-btn home"
-            onClick={() => s().goHome()}
+            onClick={() => navigate(() => s().goHome())}
             title="Home"
             aria-label="Home"
           >

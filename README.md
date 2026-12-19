@@ -82,10 +82,12 @@ cd src-tauri && cargo test  # store tests (mutations, undo, archive round-trip)
 | ⇧↑ / ⇧↓ at a boundary line | Grow a node selection; shift-click extends it |
 | ⌘⇧D / ⌘⇧E | Expand all / collapse all (per window) |
 | ⌘= / ⌘− / ⌘0 | Text size (per window) |
-| ⌘[ / ⌘] | Drill back / forward |
+| ⌘[ / ⌘] | Drill back / forward (the cursor stays in its row when it is still in view, else lands in the row you came out of, else in the row you went into) |
+| ⌘O / ⌘⇧O | Zoom into the row the cursor is in / zoom out one level |
 | ⌘N | New window (live-synced peer) |
 | ⌘Z / ⇧⌘Z | Undo / redo (one shared history) |
-| Escape | Delete an empty node, else defocus; cancels a drag |
+| Escape | Delete an empty node, else defocus (the only key that puts the cursor away); cancels a drag |
+| ↑ / ↓ with no cursor | Bring the cursor back to where it last was |
 
 Clicking a bullet drills in; clicking a checkbox toggles it; dragging any glyph
 reorders (with depth choice on horizontal travel); the trailing ⋯ menu has Zoom

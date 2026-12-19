@@ -35,7 +35,7 @@ let structureVersion = 0;
 const structureListeners = new Set<() => void>();
 const nodeListeners = new Map<string, Set<() => void>>();
 const nodeVersions = new Map<string, number>();
-let deletedHooks: ((ids: Set<string>) => void)[] = [];
+let deletedHooks: ((ids: Set<string>, prior: ReadonlyMap<string, string>) => void)[] = [];
 
 let undoState = { canUndo: false, canRedo: false };
 let undoVersion = 0;
@@ -161,10 +161,14 @@ function applyDelta(delta: Delta) {
   const kindFlips: string[] = [];
   /** Records whose map entries are dropped in publish(), not here — see the note there. */
   const pendingDeletes: string[] = [];
+  /** The texts this delta replaced, for the deleted-ids hooks (where a caret lost to a delete goes:
+   * an undone split's row, at the join). */
+  const prior = new Map<string, string>();
   for (const op of delta.ops) {
     if (op.type === "upsert") {
       const rec = op.node;
       const old = nodes.get(rec.id);
+      if (old && old.text !== rec.text) prior.set(rec.id, old.text);
       nodes.set(rec.id, rec);
       if (!old) {
         insertSorted(rec.parent, rec.id);
@@ -246,7 +250,7 @@ function applyDelta(delta: Delta) {
       nodeVersions.delete(id);
     }
     for (const id of touched) if (nodes.has(id)) bumpNode(id);
-    if (deleted.size > 0) deletedHooks.forEach((h) => h(deleted));
+    if (deleted.size > 0) deletedHooks.forEach((h) => h(deleted, prior));
     if (structural) notifyStructure();
   };
   // A kind change is not structural but still reaches the seam — it resizes a row.
@@ -428,8 +432,9 @@ export const mirror = {
     chain.reverse();
     return chain;
   },
-  /** Register a hook fired with the set of ids removed by a delta (clear focus/nav). */
-  onDeleted(hook: (ids: Set<string>) => void): () => void {
+  /** Register a hook fired with the set of ids removed by a delta (clear focus/nav), and the texts
+   * the same delta replaced. */
+  onDeleted(hook: (ids: Set<string>, prior: ReadonlyMap<string, string>) => void): () => void {
     deletedHooks.push(hook);
     return () => {
       deletedHooks = deletedHooks.filter((h) => h !== hook);

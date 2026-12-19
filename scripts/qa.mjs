@@ -33052,6 +33052,601 @@ const chipsSec = await (async () => {
 })();
 const chipsChecks = chipsSec.checks;
 
+qaSection("34. the caret always lives somewhere; copied nodes paste as nodes (Ryan, 2026-12-18)");
+// Ryan's 2026-12-18 list: the caret should always be somewhere — Escape is the one way to put it away, and ↑ / ↓
+// bring it back (`restoreCaret`). ⌘4 moves it to the row below, else above (`convertToDivider`); an abandoned
+// EMPTY row pruned by a click away moves it up (`pruneIfEmptyOnDefocus`); ⌫ on an empty FIRST row moves it down
+// (`deleteAndFocusPrev`); Enter on the drill root splits into a child (`forceChild`). And a node selection's ⌘C
+// pastes as NODES into a row that is not a prompt (`lib/nodeClipboard.ts`, `paste_nodes`), as the bullet-list TEXT
+// into a prompt. The stub answers set_kind and delete_node with the store's delta, as the store does, so the rows
+// the caret moves between are the ones the user would see; paste_nodes' placement is cargo's
+// (`paste_nodes_*`), the page's half — what it sends and where the caret goes — is here.
+const caretSec = await (async () => {
+  const checks = [];
+  const log = {};
+  let ranToEnd = false;
+  const pages = [];
+  try {
+    const APP_IMPORT = `window.__PF_APP_IMPORT = (path) => { const hit = performance.getEntriesByType("resource").map((e) => e.name).filter((n) => new URL(n).pathname === path).pop(); return import(hit ?? path); };`;
+    const PERSIST = `localStorage.setItem("pf.win.main", ${JSON.stringify(JSON.stringify({ collapsed: [], hideCompleted: false, fontSize: 14, drill: null, focusPaneExpanded: false, focusPaneLayout: "sidebar", focusSidebarWidth: 260, focusTopHeight: "auto" }))});`;
+    // The store's answers for the two mutations whose RESULT the caret moves through: the kind flip and the delete
+    // arrive as the store's delta, inside the invoke, as the real command emits it.
+    const ANSWERS = `window.__PF_QA_ANSWER = (cmd, args) => {
+      const recs = window.__QA34_RECS;
+      if (cmd === "set_kind" && recs[args.node]) { recs[args.node] = { ...recs[args.node], kind: args.kind }; window.__PF_QA_DELTA([{ type: "upsert", node: recs[args.node] }], "main"); }
+      if (cmd === "delete_node" && recs[args.node]) { delete recs[args.node]; window.__PF_QA_DELTA([{ type: "delete", id: args.node }], "main"); }
+      if (cmd === "paste_nodes" && window.__QA34_PASTE) { const p = window.__QA34_PASTE; window.__QA34_PASTE = null; window.__PF_QA_DELTA([{ type: "upsert", node: p }], "main"); return { newNode: p.id, expand: [], moved: false }; }
+      return undefined;
+    };`;
+    const A_NODES = [
+      node("ka", null, 0, "Alpha", "bulletPoint"),
+      node("kb", null, 1024, "Bravo", "checkbox", { boldRanges: [0, 2] }),
+      node("kc", null, 2048, "Charlie", "bulletPoint"),
+      node("kc1", "kc", 0, "child of Charlie", "checkbox"),
+      node("kd", null, 3072, "Delta", "bulletPoint"),
+      node("kp", null, 4096, "A prompt", "promptDraft"),
+      node("ke", null, 5120, "", "bulletPoint"),
+      node("kf", null, 6144, "Foxtrot", "bulletPoint"),
+      node("kz", null, 7168, "Zulu", "bulletPoint"),
+    ];
+    const B_NODES = [node("kb0", null, 0, "", "bulletPoint"), node("kb1", null, 1024, "One", "bulletPoint"), node("kb2", null, 2048, "Two", "bulletPoint")];
+    const open = async (nodes) => {
+      const pg = await b.newPage({ viewport: { width: 1100, height: 900 }, deviceScaleFactor: 1, colorScheme: "dark" });
+      pages.push(pg);
+      pg.on("pageerror", (e) => errors.push(String(e)));
+      pg.on("console", (m) => {
+        if (m.type() === "error") errors.push(m.text());
+      });
+      await pg.addInitScript(tauriStub, { rev: 1, nodes, canUndo: false, canRedo: false });
+      await pg.addInitScript(`${APP_IMPORT}${PERSIST}${ANSWERS}window.__QA34_RECS = ${JSON.stringify(Object.fromEntries(nodes.map((n) => [n.id, n])))};`);
+      await pg.goto(URL_, { waitUntil: "domcontentloaded" });
+      await pg.waitForSelector(".node-row", { timeout: 15000 });
+      await pg.waitForTimeout(250);
+      return pg;
+    };
+    const settle = async (pg) => {
+      await pg.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+      await pg.waitForTimeout(80);
+    };
+    /** Where the caret is: the live editor's row and offsets, the window's focusId, and whether a selection is up. */
+    const caret = (pg) =>
+      pg.evaluate(async () => {
+        const { selectionOffsets } = await window.__PF_APP_IMPORT("/src/lib/caret.ts");
+        const { useWindowState } = await window.__PF_APP_IMPORT("/src/state/windowState.ts");
+        const ed = document.activeElement;
+        const live = ed?.classList?.contains("node-editor") ? ed : null;
+        const s = live ? selectionOffsets(live) : null;
+        return { row: live?.closest(".node-row")?.dataset.nodeId ?? null, start: s?.start ?? null, focusId: useWindowState.getState().focusId, scrollTop: document.querySelector(".outline-scroll").scrollTop };
+      });
+    const clickRow = async (pg, id) => {
+      await pg.locator(`.node-row[data-node-id="${id}"] .node-text-wrap`).first().click();
+      await settle(pg);
+    };
+    /** An EMPTY row has no text to click: focus it as a click on it would. */
+    const focusRow = async (pg, id) => {
+      await pg.evaluate(async (id) => (await window.__PF_APP_IMPORT("/src/state/windowState.ts")).useWindowState.getState().focusNode(id, "main", { type: "end" }), id);
+      await settle(pg);
+    };
+    const mark = (pg) => pg.evaluate(() => window.__PF_QA_CALLS.length);
+    const callsSince = (pg, m, cmd) => pg.evaluate(({ m, cmd }) => window.__PF_QA_CALLS.slice(m).filter((c) => c.cmd === cmd).map((c) => c.args), { m, cmd });
+    const press = async (pg, key) => {
+      await pg.keyboard.press(key);
+      await settle(pg);
+    };
+    const pasteText = (pg, text) =>
+      pg.evaluate((t) => {
+        const ed = document.activeElement;
+        const dt = new DataTransfer();
+        dt.setData("text/plain", t);
+        const ev = new ClipboardEvent("paste", { clipboardData: dt, bubbles: true, cancelable: true });
+        ed.dispatchEvent(ev);
+        return ev.defaultPrevented;
+      }, text);
+
+    // ---- Page B: a fresh window (no caret ever placed), its FIRST row empty.
+    const pb = await open(B_NODES);
+    await press(pb, "ArrowUp");
+    const k1 = await caret(pb);
+    log.k1 = k1;
+    checks.push(["34 K1: a fresh window, nothing focused: ↑ puts the caret at the END of the last row on screen", k1.row === "kb2" && k1.start === 3]);
+    await press(pb, "Escape");
+    const k1b = await caret(pb);
+    await press(pb, "ArrowDown");
+    const k1c = await caret(pb);
+    log.k1b = [k1b, k1c];
+    checks.push(["34 K2: Escape puts the caret away (nothing focused), and ↓ brings it back to the same row and offset", k1b.row === null && k1b.focusId === null && k1c.row === "kb2" && k1c.start === 3]);
+    await focusRow(pb, "kb0");
+    let m = await mark(pb);
+    await press(pb, "Backspace");
+    await settle(pb);
+    const k3 = await caret(pb);
+    const k3del = await callsSince(pb, m, "delete_node");
+    log.k3 = { k3, k3del };
+    checks.push(["34 K3: ⌫ on an EMPTY first row deletes it and the caret goes to the row BELOW, at its start (it used to vanish)", JSON.stringify(k3del) === JSON.stringify([{ node: "kb0" }]) && k3.row === "kb1" && k3.start === 0]);
+
+    // ---- Page A.
+    const pa = await open(A_NODES);
+    // ⌘4: the row becomes a divider; the caret goes to the row below.
+    await clickRow(pa, "kb");
+    m = await mark(pa);
+    await press(pa, "Meta+4");
+    await settle(pa);
+    const k4 = await caret(pa);
+    const k4kind = await callsSince(pa, m, "set_kind");
+    const k4line = await pa.evaluate(() => !!document.querySelector('.node-row[data-node-id="kb"]') && !document.querySelector('.node-row[data-node-id="kb"] .node-text-wrap'));
+    log.k4 = { k4, k4kind, k4line };
+    checks.push(["34 K4: ⌘4 makes the row a divider and the caret goes to the row BELOW, at its start — never out of the outline", JSON.stringify(k4kind) === JSON.stringify([{ node: "kb", kind: "line" }]) && k4line && k4.row === "kc" && k4.start === 0]);
+    // ⌘4 on the LAST row: the row above.
+    await clickRow(pa, "kz");
+    await press(pa, "Meta+4");
+    await settle(pa);
+    const k5 = await caret(pa);
+    log.k5 = k5;
+    checks.push(["34 K5: ⌘4 on the LAST row: the caret goes to the row ABOVE, at its end", k5.row === "kf" && k5.start === 7]);
+    // An abandoned EMPTY row, then a click on the outline's blank background: pruned, and the caret moves UP.
+    await focusRow(pa, "ke");
+    m = await mark(pa);
+    const blank = await pa.evaluate(() => {
+      const sc = document.querySelector(".outline-scroll");
+      const r = sc.getBoundingClientRect();
+      return [r.left + r.width / 2, r.bottom - 20];
+    });
+    await pa.mouse.click(blank[0], blank[1]);
+    await settle(pa);
+    await pa.waitForTimeout(100);
+    const k6 = await caret(pa);
+    const k6del = await callsSince(pa, m, "delete_node");
+    log.k6 = { k6, k6del, blank };
+    checks.push(["34 K6: an EMPTY row left by a click on the blank background is pruned, and the caret moves to the row ABOVE at its end", JSON.stringify(k6del) === JSON.stringify([{ node: "ke" }]) && k6.row === "kp" && k6.start === 8]);
+    // …while a NON-empty row left the same way still puts the caret away (unchanged — a decision for Ryan), and ↓
+    // brings it back where it was.
+    await clickRow(pa, "kd");
+    await pa.evaluate(async () => (await window.__PF_APP_IMPORT("/src/lib/caret.ts")).setSelectionOffsets(document.activeElement, 2));
+    await pa.mouse.click(blank[0], blank[1]);
+    await settle(pa);
+    const k7a = await caret(pa);
+    await press(pa, "ArrowDown");
+    const k7 = await caret(pa);
+    log.k7 = { k7a, k7 };
+    checks.push(["34 K7: a click away from a NON-empty row still leaves nothing focused, and ↓ puts the caret back in that row at its offset", k7a.row === null && k7a.focusId === null && k7.row === "kd" && k7.start === 2]);
+    // The remembered row hidden by a collapse: ↓ lands on its nearest drawn ancestor.
+    await clickRow(pa, "kc1");
+    await press(pa, "Escape");
+    await press(pa, "Meta+Shift+e");
+    await pa.waitForTimeout(400);
+    await press(pa, "ArrowDown");
+    const k8 = await caret(pa);
+    log.k8 = k8;
+    checks.push(["34 K8: the row the caret left, since hidden by a collapse: ↓ puts it on the nearest drawn ancestor, at its end", k8.row === "kc" && k8.start === 7]);
+    await press(pa, "Escape");
+    await press(pa, "Meta+Shift+d");
+    await pa.waitForTimeout(400);
+    // A live editor keeps its own arrows: ↓ inside a row moves to the next row, not back to a remembered one.
+    await clickRow(pa, "ka");
+    await press(pa, "ArrowDown");
+    const k9 = await caret(pa);
+    log.k9 = k9;
+    checks.push(["34 K9: with a row being edited, ↓ is the editor's (to the next row), never a restore", k9.row === "kb" || k9.row === "kc"]);
+
+    // ---- Copy and paste.
+    // A node selection (Alpha → Charlie, so Charlie's child rides along), ⌘C: the pasteboard's text is the list,
+    // and the nodes are kept beside it.
+    await clickRow(pa, "ka");
+    await pa.locator('.node-row[data-node-id="kc"] .node-text-wrap').first().click({ modifiers: ["Shift"] });
+    await settle(pa);
+    const written = [];
+    await pa.exposeFunction("__qa34Write", (t) => written.push(t));
+    await pa.evaluate(() => {
+      navigator.clipboard.writeText = (t) => {
+        window.__qa34Write(t);
+        return Promise.resolve();
+      };
+    });
+    await press(pa, "Meta+c");
+    await pa.waitForTimeout(100);
+    const kept = await pa.evaluate(() => JSON.parse(localStorage.getItem("pf.nodeClipboard") ?? "null"));
+    const listText = "- Alpha\n- Charlie\n  - child of Charlie";
+    log.copy = { written, kept: kept && { text: kept.text, trees: kept.trees.map((t) => [t.text, t.kind, t.children.length]) } };
+    // Bravo is a divider by now (K4), so the list has no row of its own for it.
+    checks.push(["34 P1: ⌘C on a node selection writes the indented bullet list and keeps the nodes — kind, runs and subtree — for a paste", written.at(-1) === listText && kept?.text === listText && JSON.stringify(kept.trees.map((t) => [t.text, t.kind, t.children.length])) === JSON.stringify([["Alpha", "bulletPoint", 0], ["Bravo", "line", 0], ["Charlie", "bulletPoint", 1]]) && kept.trees[2].children[0].kind === "checkbox"]);
+    // Into a bullet row: NODES, below it, and the caret to the pasted row the store names.
+    await press(pa, "Escape");
+    await clickRow(pa, "kf");
+    m = await mark(pa);
+    await pa.evaluate(() => {
+      window.__QA34_PASTE = { ...window.__QA34_RECS.kf, id: "kpasted", text: "Alpha", position: 6500 };
+    });
+    const prevented = await pasteText(pa, listText);
+    await settle(pa);
+    const pasted = await callsSince(pa, m, "paste_nodes");
+    const sentText = await callsSince(pa, m, "set_text");
+    const p2 = await caret(pa);
+    log.p2 = { pasted: pasted.map((a) => ({ ...a, trees: a.trees.map((t) => t.text) })), sentText, p2 };
+    checks.push(["34 P2: ⌘V of those nodes into a bullet row pastes NODES below it (one paste_nodes, nothing typed into the row), and the caret goes to the end of the pasted row", prevented && pasted.length === 1 && pasted[0].target === "kf" && JSON.stringify(pasted[0].trees.map((t) => t.text)) === JSON.stringify(["Alpha", "Bravo", "Charlie"]) && pasted[0].expandedInWindow === true && pasted[0].hideCompleted === false && pasted[0].forceChild === false && sentText.length === 0 && p2.row === "kpasted" && p2.start === 5]);
+    // Into a prompt: the list as TEXT.
+    await clickRow(pa, "kp");
+    m = await mark(pa);
+    await pasteText(pa, listText);
+    await settle(pa);
+    const p3n = await callsSince(pa, m, "paste_nodes");
+    const p3t = await callsSince(pa, m, "set_text");
+    log.p3 = { p3n, p3t: p3t.map((a) => a.text) };
+    checks.push(["34 P3: the same paste into a PROMPT's text is the bullet list as text, no nodes", p3n.length === 0 && p3t.length === 1 && p3t[0].text.includes(listText)]);
+    // Text that is not the copy (copied since, elsewhere): a text paste, as before.
+    await clickRow(pa, "kd");
+    m = await mark(pa);
+    await pasteText(pa, "- Alpha\nsomething else");
+    await settle(pa);
+    const p4n = await callsSince(pa, m, "paste_nodes");
+    const p4t = await callsSince(pa, m, "set_text");
+    checks.push(["34 P4: a pasteboard whose text is not the copy's pastes as text (nothing copied in PromptFlow since was kept)", p4n.length === 0 && p4t.length === 1 && p4t[0].text.includes("something else")]);
+
+    // ---- Enter on the drill root splits into a CHILD (forceChild), even childless.
+    await pa.evaluate(async () => {
+      const { useWindowState } = await window.__PF_APP_IMPORT("/src/state/windowState.ts");
+      useWindowState.getState().clearFocus();
+      useWindowState.getState().drillIn("kd");
+    });
+    await settle(pa);
+    await clickRow(pa, "kd");
+    await press(pa, "End");
+    m = await mark(pa);
+    await press(pa, "Enter");
+    const e1 = await callsSince(pa, m, "commit_new_node");
+    log.e1 = e1;
+    checks.push(["34 E1: Enter on a childless DRILL ROOT asks for a child (forceChild, expanded) — a sibling would render outside the drilled view", e1.length === 1 && e1[0].node === "kd" && e1[0].forceChild === true && e1[0].expandedInWindow === true]);
+    ranToEnd = true;
+  } catch (err) {
+    log.aborted = String(err?.stack ?? err).slice(0, 600);
+  }
+  for (const pg of pages) await pg.close().catch(() => {});
+  checks.push([`34: every step of the section ran to its end${log.aborted ? ` (aborted: ${log.aborted})` : ""}`, ranToEnd]);
+  return { checks, log };
+})();
+const caretChecks = caretSec.checks;
+
+qaSection("35. the caret's seven cases: zoom, ⌘O / ⌘⇧O, Back / Forward, collapse, a hidden task, a deleted row, a sheet (Ryan, 2026-12-18)");
+// Ryan's answers to the seven cases section 34 left open: a zoom (the zoom button, a bullet, ⌘O) puts the caret in the
+// zoomed row (`drillInto`), ⌘⇧O zooms out one level, and Back / Forward / Home / ⌘⇧O leave it somewhere (`navigate`);
+// a collapse of a row the caret is under — its chevron (whose press then keeps the caret), ⌘⇧E — moves it to that row,
+// and a task ticked under Hide Completed moves it to the next row when it hides (`noteRowsChanged`); the row deleted
+// under the caret — an undo, another window — moves it to the row above, an undone split's at the join
+// (`caretOnDeleted`); Settings, the template editor and a tracker label edit give it back when they close
+// (`installCaretKeeper`); and ↑ / ↓ bring it back to a NOTE too, and past a focused button. A click away from a
+// non-empty row still puts the caret away (Ryan: "leave it").
+const navSec = await (async () => {
+  const checks = [];
+  const log = {};
+  let ranToEnd = false;
+  const pages = [];
+  try {
+    const APP_IMPORT = `window.__PF_APP_IMPORT = (path) => { const hit = performance.getEntriesByType("resource").map((e) => e.name).filter((n) => new URL(n).pathname === path).pop(); return import(hit ?? path); };`;
+    const PERSIST = `localStorage.setItem("pf.win.main", ${JSON.stringify(JSON.stringify({ collapsed: [], hideCompleted: false, fontSize: 14, drill: null, focusPaneExpanded: false, focusPaneLayout: "sidebar", focusSidebarWidth: 260, focusTopHeight: "auto" }))});`;
+    const ANSWERS = `window.__PF_QA_ANSWER = (cmd, args) => {
+      const recs = window.__QA35_RECS;
+      if (cmd === "set_note" && recs[args.node]) { recs[args.node] = { ...recs[args.node], note: args.note }; window.__PF_QA_DELTA([{ type: "upsert", node: recs[args.node] }], "main"); }
+      return undefined;
+    };`;
+    const NODES = [
+      node("na", null, 0, "Alpha", "bulletPoint"),
+      node("nb", null, 1024, "Bravo", "bulletPoint"),
+      node("nb1", "nb", 0, "Bravo one", "bulletPoint"),
+      node("nb2", "nb", 1024, "Bravo two", "bulletPoint"),
+      node("nb21", "nb2", 0, "deep", "bulletPoint"),
+      node("nc", null, 2048, "Charlie task", "checkbox"),
+      node("nd", null, 3072, "Delta", "bulletPoint"),
+      node("ne", null, 4096, "Echo", "bulletPoint"),
+    ];
+    const pa = await b.newPage({ viewport: { width: 1100, height: 900 }, deviceScaleFactor: 1, colorScheme: "dark" });
+    pages.push(pa);
+    pa.on("pageerror", (e) => errors.push(String(e)));
+    pa.on("console", (m) => {
+      if (m.type() === "error") errors.push(m.text());
+    });
+    await pa.addInitScript(tauriStub, { rev: 1, nodes: NODES, canUndo: false, canRedo: false });
+    await pa.addInitScript(`${APP_IMPORT}${PERSIST}${ANSWERS}window.__QA35_RECS = ${JSON.stringify(Object.fromEntries(NODES.map((n) => [n.id, n])))};`);
+    await pa.goto(URL_, { waitUntil: "domcontentloaded" });
+    await pa.waitForSelector(".node-row", { timeout: 15000 });
+    await pa.waitForTimeout(250);
+    const settle = async (ms = 80) => {
+      await pa.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+      await pa.waitForTimeout(ms);
+    };
+    /** Where the caret is: the live field's row, which field, its offset; the window's focus and zoom. */
+    const caret = () =>
+      pa.evaluate(async () => {
+        const { selectionOffsets } = await window.__PF_APP_IMPORT("/src/lib/caret.ts");
+        const { useWindowState } = await window.__PF_APP_IMPORT("/src/state/windowState.ts");
+        const ed = document.activeElement;
+        const main = ed?.classList?.contains("node-editor") ? ed : null;
+        const note = ed?.classList?.contains("note-textarea") ? ed : null;
+        const s = main ? selectionOffsets(main) : null;
+        const st = useWindowState.getState();
+        return {
+          row: (main ?? note)?.closest(".node-row")?.dataset.nodeId ?? null,
+          field: main ? "main" : note ? "note" : null,
+          start: main ? (s?.start ?? null) : note ? note.selectionStart : null,
+          focusId: st.focusId,
+          drill: st.drill,
+        };
+      });
+    const at = (c, row, start, field = "main") => c.row === row && c.focusId === row && c.field === field && c.start === start;
+    const clickRow = async (id, offset) => {
+      await pa.locator(`.node-row[data-node-id="${id}"] .node-text-wrap`).first().click();
+      await settle();
+      if (offset !== undefined) {
+        await pa.evaluate(async (o) => (await window.__PF_APP_IMPORT("/src/lib/caret.ts")).setSelectionOffsets(document.activeElement, o), offset);
+        await settle();
+      }
+    };
+    const press = async (key, ms) => {
+      await pa.keyboard.press(key);
+      await settle(ms);
+    };
+    const ws = (fn, arg) => pa.evaluate(async ({ fn, arg }) => {
+      const { useWindowState } = await window.__PF_APP_IMPORT("/src/state/windowState.ts");
+      return new Function("s", "arg", fn)(useWindowState.getState(), arg);
+    }, { fn, arg });
+    const blankPoint = await pa.evaluate(() => {
+      const r = document.querySelector(".outline-scroll").getBoundingClientRect();
+      return [r.left + r.width / 2, r.bottom - 20];
+    });
+
+    // ---- Zoom puts the caret in the zoomed row (case 2).
+    await clickRow("na", 2);
+    await pa.locator('.node-row[data-node-id="nb"] button[aria-label="Zoom in"]').click();
+    await settle(150);
+    const z1 = await caret();
+    log.z1 = z1;
+    checks.push(["35 Z1: the zoom button of another row: zoomed in, and the caret in the zoomed row at its end (it used to leave the outline)", z1.drill === "nb" && at(z1, "nb", 5)]);
+    await press("Meta+BracketLeft", 150);
+    const z1b = await caret();
+    log.z1b = z1b;
+    checks.push(["35 Z2: ⌘[ back Home: the caret stays in that row, at its offset (it is still in view)", z1b.drill === null && at(z1b, "nb", 5)]);
+    await clickRow("na", 1);
+    await pa.locator('.node-row[data-node-id="nd"] .glyph-slot').first().click();
+    await settle(150);
+    const z3 = await caret();
+    log.z3 = z3;
+    checks.push(["35 Z3: a click on a bullet zooms in with the caret in that row, at its end", z3.drill === "nd" && at(z3, "nd", 5)]);
+    await press("Meta+BracketLeft", 150);
+    // ⌘O / ⌘⇧O.
+    await clickRow("nb1", 3);
+    await press("Meta+o", 150);
+    const z4 = await caret();
+    log.z4 = z4;
+    checks.push(["35 Z4: ⌘O zooms into the row being edited, the caret kept at its offset", z4.drill === "nb1" && at(z4, "nb1", 3)]);
+    await press("Meta+Shift+o", 150);
+    const z5 = await caret();
+    await press("Meta+Shift+o", 150);
+    const z6 = await caret();
+    await press("Meta+Shift+o", 150);
+    const z7 = await caret();
+    log.z567 = [z5, z6, z7];
+    checks.push(["35 Z5: ⌘⇧O zooms out ONE level — to the parent, then Home — the caret kept in its row at its offset; at Home it does nothing", z5.drill === "nb" && at(z5, "nb1", 3) && z6.drill === null && at(z6, "nb1", 3) && z7.drill === null && at(z7, "nb1", 3)]);
+    await press("Escape");
+    await press("Meta+o", 150);
+    const z8 = await caret();
+    log.z8 = z8;
+    checks.push(["35 Z6: ⌘O with the caret put away does nothing", z8.drill === null && z8.focusId === null]);
+    // Back / Forward put the caret somewhere.
+    await press("Meta+BracketLeft", 150);
+    const f1 = await caret();
+    log.f1 = f1;
+    checks.push(["35 F1: ⌘[ with the caret put away still lands it — in the row it was last in, at its offset, when that row is in view", f1.drill === "nb" && at(f1, "nb1", 3)]);
+    await press("Meta+Shift+o", 150); // Home
+    await clickRow("nb21", 2);
+    await press("Meta+o", 150); // zoomed into "deep"
+    await ws("s.setCollapsed('nb2', true)"); // nb2's own list shut: its zoomed view ignores it, its parent's does not
+    await settle();
+    await press("Meta+Shift+o", 150); // to nb2: "deep" still drawn under its zoomed root
+    const f2a = await caret();
+    await press("Meta+Shift+o", 150); // to nb: nb2 is collapsed there, so "deep" is not drawn
+    const f2 = await caret();
+    log.f2 = { f2a, f2 };
+    checks.push(["35 F2: zooming out to a level where the caret's row is hidden: the caret goes to the row just zoomed out of, at its end", f2a.drill === "nb2" && at(f2a, "nb21", 2) && f2.drill === "nb" && at(f2, "nb2", 9)]);
+    await ws("s.setCollapsed('nb2', false)");
+    await press("Meta+Shift+o", 150); // Home
+    await clickRow("nb", 2);
+    await press("Meta+o", 150);
+    await press("Meta+BracketLeft", 150); // Home, Forward to nb
+    await clickRow("na", 1);
+    await press("Meta+BracketRight", 150);
+    const f3 = await caret();
+    log.f3 = f3;
+    checks.push(["35 F3: ⌘] Forward into a zoom whose view holds neither the caret's row nor the level left: the caret goes to the zoomed row", f3.drill === "nb" && at(f3, "nb", 5)]);
+    await pa.locator('button[title="Home"]').click();
+    await settle(150);
+    const f4 = await caret();
+    log.f4 = f4;
+    checks.push(["35 F4: the TopBar's Home (a click, which blurs the row first) still leaves the caret in the row, still in view", f4.drill === null && f4.focusId === "nb" && f4.row === "nb"]);
+
+    // ---- A collapse moves the caret up (case 3).
+    await clickRow("nb21", 2);
+    await pa.locator('.node-row[data-node-id="nb"] button.chevron').click();
+    await settle(700);
+    const c1 = await caret();
+    const c1col = await ws("return s.collapsed.has('nb')");
+    log.c1 = { c1, c1col };
+    checks.push(["35 C1: the chevron of a row the caret is under: collapsed, and the caret moves to that row, at its end", c1col && at(c1, "nb", 5)]);
+    await pa.locator('.node-row[data-node-id="nb"] button.chevron').click();
+    await settle(700);
+    const c1b = await caret();
+    log.c1b = c1b;
+    checks.push(["35 C2: the chevron of the row being edited keeps the caret in it (expanding it again)", (await ws("return !s.collapsed.has('nb')")) && c1b.focusId === "nb" && c1b.row === "nb"]);
+    await clickRow("na", 1);
+    await pa.locator('.node-row[data-node-id="nb"] button.chevron').click();
+    await settle(700);
+    const c3 = await caret();
+    log.c3 = c3;
+    checks.push(["35 C3: the chevron of a row the caret is NOT under is a click away, as before: the caret is put away", c3.focusId === null && c3.row === null]);
+    await pa.locator('.node-row[data-node-id="nb"] button.chevron').click();
+    await settle(700);
+    await clickRow("nb21", 1);
+    await press("Meta+Shift+e", 700);
+    const c4 = await caret();
+    log.c4 = c4;
+    checks.push(["35 C4: ⌘⇧E Collapse All with the caret deep inside: the caret moves to its row's outermost collapsed ancestor, at its end", at(c4, "nb", 5)]);
+    await press("Meta+Shift+d", 700);
+
+    // ---- A task ticked under Hide Completed: the caret moves to the next row when it hides (case 4).
+    await pa.evaluate(async () => (await window.__PF_APP_IMPORT("/src/state/controller.ts")).setHideCompleted(true));
+    await settle(500);
+    await clickRow("nc", 4);
+    await pa.locator('.node-row[data-node-id="nc"] .glyph-slot').first().click();
+    await settle(300);
+    const h1a = await caret();
+    await pa.waitForTimeout(2000);
+    await settle();
+    const h1 = await caret();
+    const h1gone = await pa.evaluate(() => !document.querySelector('.node-row[data-node-id="nc"]'));
+    log.h1 = { h1a, h1, h1gone };
+    checks.push(["35 H1: a click on the edited task's checkbox under Hide Completed: the caret stays through the grace, then moves to the NEXT row, at its end, as ⌘Enter's does", at(h1a, "nc", 4) && h1gone && at(h1, "nd", 5)]);
+    await pa.evaluate(async () => (await window.__PF_APP_IMPORT("/src/state/controller.ts")).setHideCompleted(false));
+    await settle(500);
+
+    // ---- The caret's row deleted (case 5).
+    await clickRow("nd", 3);
+    await pa.evaluate(() => {
+      const r = window.__QA35_RECS;
+      r.nd = { ...r.nd, text: "Del" };
+      r.nx = { ...r.nd, id: "nx", text: "ta", position: 3500 };
+      window.__PF_QA_DELTA([{ type: "upsert", node: r.nd }, { type: "upsert", node: r.nx }], "main");
+    });
+    await settle();
+    await ws("s.focusNode('nx', 'main', { type: 'start' })");
+    await settle();
+    const u1a = await caret();
+    await pa.evaluate(() => {
+      const r = window.__QA35_RECS;
+      r.nd = { ...r.nd, text: "Delta" };
+      delete r.nx;
+      window.__PF_QA_DELTA([{ type: "delete", id: "nx" }, { type: "upsert", node: r.nd }], "undo");
+    });
+    await settle(120);
+    const u1 = await caret();
+    log.u1 = { u1a, u1 };
+    checks.push(["35 U1: ⌘Z of a split deletes the row the caret is in: the caret goes to the row the undo joined back, AT THE JOIN", at(u1a, "nx", 0) && at(u1, "nd", 3)]);
+    await clickRow("ne", 2);
+    await pa.evaluate(() => {
+      delete window.__QA35_RECS.ne;
+      window.__PF_QA_DELTA([{ type: "delete", id: "ne" }], "w1");
+    });
+    await settle(120);
+    const u2 = await caret();
+    log.u2 = u2;
+    checks.push(["35 U2: another window deletes the row being edited: the caret goes to the row above, at its end", at(u2, "nd", 5)]);
+    await press("Escape");
+    await pa.evaluate(() => {
+      delete window.__QA35_RECS.nd;
+      window.__PF_QA_DELTA([{ type: "delete", id: "nd" }], "w1");
+    });
+    await settle(120);
+    const u3a = await caret();
+    await press("ArrowDown");
+    const u3 = await caret();
+    log.u3 = { u3a, u3 };
+    checks.push(["35 U3: the row the caret was put away from, deleted elsewhere: nothing is focused, and ↓ brings the caret to the row that was above it", u3a.focusId === null && at(u3, "nc", 12)]);
+
+    // ---- Settings, the template editor, a tracker label edit give the caret back (case 6).
+    await clickRow("na", 2);
+    await pa.locator('button[title="Settings"]').click();
+    await settle(200);
+    const s1a = await caret();
+    await pa.locator(".settings-head button").click();
+    await settle(200);
+    const s1 = await caret();
+    log.s1 = { s1a, s1 };
+    checks.push(["35 S1: Settings opened from the row being edited (the gear's press puts the caret away) and closed: the caret is back in that row, at its offset", s1a.focusId === null && at(s1, "na", 2)]);
+    await clickRow("na", 1);
+    await pa.evaluate(async () => (await window.__PF_APP_IMPORT("/src/state/templateEditor.ts")).handleTemplatesMenuAction("new"));
+    await settle(300);
+    const t1a = await caret();
+    await pa.locator('button[aria-label="Close"]').click();
+    await settle(300);
+    const t1 = await caret();
+    log.t1 = { t1a, t1 };
+    checks.push(["35 S2: the template editor opened over the row being edited and closed: the caret is back in that row, at its offset", t1a.focusId === null && at(t1, "na", 1)]);
+    await clickRow("na", 4);
+    await pa.evaluate(async () => {
+      const { beginLabelEdit, endLabelEdit } = await window.__PF_APP_IMPORT("/src/state/trackerLabel.ts");
+      const { useWindowState } = await window.__PF_APP_IMPORT("/src/state/windowState.ts");
+      beginLabelEdit("na", "project", 0); // as a label's press does; its focus then takes the caret from the row
+      document.activeElement.blur();
+      useWindowState.getState().clearFocus();
+      await new Promise((r) => setTimeout(r, 50));
+      endLabelEdit("na"); // Enter / Esc
+    });
+    await settle(150);
+    const l1 = await caret();
+    log.l1 = l1;
+    checks.push(["35 S3: a tracker label edit begun from the row being edited ends: the caret is back in that row, at its offset", at(l1, "na", 4)]);
+    // Put away with Escape first: Settings opened and closed gives nothing back.
+    await clickRow("na", 3);
+    await press("Escape");
+    await pa.locator('button[title="Settings"]').click();
+    await settle(200);
+    await pa.locator(".settings-head button").click();
+    await settle(200);
+    const s4 = await caret();
+    log.s4 = s4;
+    checks.push(["35 S4: the caret put away with Escape, then Settings opened and closed: it stays away", s4.focusId === null && s4.row === null]);
+    // The row Settings took the caret from deleted while it is open (Clear Completed, another window): the caret comes back
+    // to its neighbour.
+    await clickRow("nb", 2);
+    await pa.locator('button[title="Settings"]').click();
+    await settle(200);
+    await pa.evaluate(() => {
+      const ids = ["nb21", "nb2", "nb1", "nb"];
+      for (const id of ids) delete window.__QA35_RECS[id];
+      window.__PF_QA_DELTA(ids.map((id) => ({ type: "delete", id })), "w1");
+    });
+    await settle(150);
+    await pa.locator(".settings-head button").click();
+    await settle(200);
+    const s5 = await caret();
+    log.s5 = s5;
+    checks.push(["35 S5: the row Settings took the caret from, deleted while it was open: closing it puts the caret in the row that was above it", at(s5, "na", 5)]);
+    // A click away from a non-empty row still puts the caret away (Ryan: leave it), and nothing then brings it back unasked.
+    await clickRow("na", 3);
+    await pa.mouse.click(blankPoint[0], blankPoint[1]);
+    await settle(200);
+    const k1 = await caret();
+    log.k1 = k1;
+    checks.push(["35 K1: a click on the blank background still puts the caret away (unchanged)", k1.focusId === null && k1.row === null]);
+
+    // ---- ↑ / ↓ bring the caret back whatever took it (case 1): into a NOTE, and past a focused button.
+    await clickRow("na");
+    await press("Meta+Shift+n", 150);
+    await pa.keyboard.type("xyz");
+    await settle(150);
+    await press("ArrowLeft");
+    await press("ArrowLeft");
+    await pa.mouse.click(blankPoint[0], blankPoint[1]);
+    await settle(200);
+    const n1a = await caret();
+    await press("ArrowDown");
+    const n1 = await caret();
+    log.n1 = { n1a, n1 };
+    checks.push(["35 N1: a click away from a row's NOTE, then ↓: the caret is back in the note, at its offset", n1a.focusId === null && at(n1, "na", 1, "note")]);
+    await press("Escape");
+    await press("Escape");
+    await pa.evaluate(() => document.querySelector('button[title="Settings"]').focus());
+    const n2a = await pa.evaluate(() => document.activeElement?.getAttribute("title"));
+    await press("ArrowUp");
+    const n2 = await caret();
+    log.n2 = { n2a, n2 };
+    checks.push(["35 N2: with a TopBar button holding the keyboard focus, ↑ still brings the caret back", n2a === "Settings" && n2.focusId !== null && n2.row === n2.focusId]);
+    ranToEnd = true;
+  } catch (err) {
+    log.aborted = String(err?.stack ?? err).slice(0, 600);
+  }
+  for (const pg of pages) await pg.close().catch(() => {});
+  checks.push([`35: every step of the section ran to its end${log.aborted ? ` (aborted: ${log.aborted})` : ""}`, ranToEnd]);
+  return { checks, log };
+})();
+const navChecks = navSec.checks;
+
 // ---- Report ------------------------------------------------------------------
 qaSection('Report');
 const eq = (a, b, tol = 0.6) => Math.abs(a - b) <= tol;
@@ -33306,6 +33901,8 @@ const checks = [
   ...trackerPresentChecks,
   ...typingChecks,
   ...chipsChecks,
+  ...caretChecks,
+  ...navChecks,
   ["no page errors" + (errors.length ? `: ${JSON.stringify(errors.slice(0, 3))}` : ""), errors.length === 0],
 ];
 console.log("\nrest    :", JSON.stringify(rest));
@@ -33378,6 +33975,8 @@ console.log("labels  :", JSON.stringify(trackerLabels.log));
 console.log("present :", JSON.stringify(trackerPresent.log));
 console.log("typing  :", JSON.stringify(typing.log));
 console.log("chips   :", JSON.stringify(chipsSec.log));
+console.log("caret   :", JSON.stringify(caretSec.log));
+console.log("nav     :", JSON.stringify(navSec.log));
 if (errors.length) console.log("errors  :", errors.slice(0, 5));
 console.log();
 let failed = 0;

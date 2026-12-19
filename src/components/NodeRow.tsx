@@ -9,7 +9,7 @@ import { OutlineLayout } from "../lib/layout";
 import { caps, idiom, useSpacedRowActions } from "../lib/platform";
 import { firstLineScale } from "../lib/runs";
 import { tapRegionRef, tapRegionWith } from "../lib/touchPress";
-import { addRelative, dbg, toggleCollapse, zoomFromRow } from "../state/controller";
+import { addRelative, caretInSubtree, dbg, toggleCollapse, zoomFromRow } from "../state/controller";
 import { glyphMouseDown, glyphPointerDown } from "../state/dragGesture";
 import { keyboardClick, openRowMenu, useMenuOpenFrom } from "../state/menus";
 import { mirror, nodeVersion, subscribeNode } from "../state/mirror";
@@ -69,7 +69,9 @@ function TrailingCluster(p: {
 
   // No preventDefault on these buttons' mousedown: pressing ANY row control is
   // meant to defocus a node being edited (the natural focus steal does it). On mobile
-  // + and zoom keep the caret as ⋯ does (`keepCaret`, below); the chevron still defocuses.
+  // + and zoom keep the caret as ⋯ does (`keepCaret`, below); the chevron still defocuses —
+  // except, on the desktop, the chevron of the row the caret is in or under: that press keeps
+  // the caret, and the collapse moves it up to this row (Ryan, 2026-12-18; `noteRowsChanged`).
   const chevron = p.hasChildren ? (
     <button
       className={
@@ -79,6 +81,13 @@ function TrailingCluster(p: {
       }
       style={{ width: slot }}
       tabIndex={-1}
+      onMouseDown={
+        caps.caretRehomes
+          ? (e) => {
+              if (e.button === 0 && caretInSubtree(p.nodeId)) e.preventDefault();
+            }
+          : undefined
+      }
       onClick={p.isDrillRoot ? undefined : () => toggleCollapse(p.nodeId)}
       aria-label={
         p.isDrillRoot
