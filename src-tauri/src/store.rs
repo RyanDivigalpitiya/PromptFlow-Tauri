@@ -376,6 +376,7 @@ struct SyncState {
     epoch: i64,
     hub_id: Option<String>,
     restore_gen: i64,
+    field_set: u32,
     attention: Option<String>,
 }
 
@@ -2825,7 +2826,7 @@ impl Store {
     fn refresh_sync(&mut self) {
         use crate::sync::{
             ATTENTION_KEY, BOOTSTRAPPED_KEY, ENABLED_KEY, EPOCH_KEY, HUB_ID_KEY, MODE_KEY,
-            RESTORE_GEN_KEY, SEEDED_KEY,
+            FIELD_SET_KEY, RESTORE_GEN_KEY, SEEDED_KEY,
         };
         let get = |k: &str| self.get_setting(k).filter(|v| !v.is_empty());
         self.sync = SyncState {
@@ -2836,6 +2837,7 @@ impl Store {
             epoch: get(EPOCH_KEY).and_then(|v| v.parse().ok()).unwrap_or(0),
             hub_id: get(HUB_ID_KEY),
             restore_gen: get(RESTORE_GEN_KEY).and_then(|v| v.parse().ok()).unwrap_or(0),
+            field_set: get(FIELD_SET_KEY).and_then(|v| v.parse().ok()).unwrap_or(0),
             attention: get(ATTENTION_KEY),
         };
     }
@@ -2867,6 +2869,12 @@ impl Store {
     /// The restore generation of the hub this store seeded or joined, as last seen.
     pub fn sync_restore_gen(&self) -> i64 {
         self.sync.restore_gen
+    }
+
+    /// The field set this store's copy of the outline is whole under (`sync::FIELD_SET_KEY`); 0
+    /// when none was ever recorded, i.e. a build from before the key.
+    pub fn sync_field_set(&self) -> u32 {
+        self.sync.field_set
     }
 
     pub fn sync_mode(&self) -> Option<SyncMode> {
@@ -2996,7 +3004,7 @@ impl Store {
     ) -> Result<Configured, String> {
         use crate::sync::{
             ATTENTION_KEY, BOOTSTRAPPED_KEY, CURSOR_KEY, DEVICE_KEY, ENABLED_KEY, EPOCH_KEY,
-            HUB_ID_KEY, MODE_KEY, RESTORE_GEN_KEY, SEEDED_KEY,
+            FIELD_SET_KEY, HUB_ID_KEY, MODE_KEY, RESTORE_GEN_KEY, SEEDED_KEY,
         };
         let phase = self.sync_phase();
         if phase != expected {
@@ -3018,6 +3026,7 @@ impl Store {
                         CURSOR_KEY,
                         HUB_ID_KEY,
                         RESTORE_GEN_KEY,
+                        FIELD_SET_KEY,
                         ATTENTION_KEY,
                     ],
                 )?;
@@ -3041,7 +3050,7 @@ impl Store {
                 persist::write_settings(
                     &mut self.db,
                     &set(&[(MODE_KEY, SyncMode::Seed.raw()), (ENABLED_KEY, "1"), (EPOCH_KEY, &epoch)]),
-                    &[SEEDED_KEY, BOOTSTRAPPED_KEY, HUB_ID_KEY, RESTORE_GEN_KEY, ATTENTION_KEY],
+                    &[SEEDED_KEY, BOOTSTRAPPED_KEY, HUB_ID_KEY, RESTORE_GEN_KEY, FIELD_SET_KEY, ATTENTION_KEY],
                 )?;
                 self.refresh_sync();
                 Ok(Configured::default())
@@ -3194,7 +3203,7 @@ impl Store {
         hub_id: &str,
         restore_gen: i64,
     ) -> Result<Option<usize>, String> {
-        use crate::sync::{CURSOR_KEY, DEVICE_KEY, HUB_ID_KEY, RESTORE_GEN_KEY, SEEDED_KEY};
+        use crate::sync::{CURSOR_KEY, DEVICE_KEY, FIELD_SET_KEY, HUB_ID_KEY, RESTORE_GEN_KEY, SEEDED_KEY};
         if self.sync_phase() != SyncPhase::SeedPending || self.sync.epoch != epoch {
             return Ok(None);
         }
@@ -3204,6 +3213,8 @@ impl Store {
             (DEVICE_KEY.to_string(), Uuid::new_v4().to_string()),
             (HUB_ID_KEY.to_string(), hub_id.to_string()),
             (RESTORE_GEN_KEY.to_string(), restore_gen.to_string()),
+            // This store IS the outline: there is no older pull to make whole.
+            (FIELD_SET_KEY.to_string(), promptflow_core::wire::FIELD_SET.to_string()),
             (SEEDED_KEY.to_string(), "1".to_string()),
         ];
         persist::seed_for_hub(&mut self.db, &self.nodes, &templates, &settings, &[CURSOR_KEY])?;
@@ -3223,7 +3234,7 @@ impl Store {
         epoch: i64,
         snap: &promptflow_core::wire::SnapshotResponse,
     ) -> Result<Option<Delta>, String> {
-        use crate::sync::{BOOTSTRAPPED_KEY, HUB_ID_KEY, RESTORE_GEN_KEY};
+        use crate::sync::{BOOTSTRAPPED_KEY, FIELD_SET_KEY, HUB_ID_KEY, RESTORE_GEN_KEY};
         use promptflow_core::wire::{TemplateOp, WireOp};
         if self.sync_phase() != SyncPhase::JoinPending || self.sync.epoch != epoch {
             return Ok(None);
@@ -3255,6 +3266,8 @@ impl Store {
                 (HUB_ID_KEY.to_string(), hub_id.to_string()),
                 (RESTORE_GEN_KEY.to_string(), snap.restore_gen.unwrap_or(0).to_string()),
                 (BOOTSTRAPPED_KEY.to_string(), "1".to_string()),
+                // Pulled whole by this build (a Join refuses a hub older than it).
+                (FIELD_SET_KEY.to_string(), promptflow_core::wire::FIELD_SET.to_string()),
                 // D8.15: the joined outline arrives FOLDED (only the roots show) — marked in
                 // this same transaction, so a window that missed the bootstrap delta (a
                 // rev-gap reload, a webview suspended through it, a kill right after the
@@ -3585,6 +3598,30 @@ impl Store {
             &[],
             true,
             vec![(crate::sync::RESTORE_GEN_KEY.to_string(), restore_gen.to_string())],
+            &Accepted::default(),
+        )?;
+        self.refresh_sync();
+        Ok(d)
+    }
+
+    /// The hub's snapshot merged as a pull is, for the fields an older build dropped
+    /// (`sync::reread_for_new_fields`): nothing re-offered, the cursor left where it is, and the
+    /// field set recorded in the SAME transaction, so a failure leaves neither and the next cycle
+    /// reads it again.
+    pub fn apply_reread(
+        &mut self,
+        ops: &[promptflow_core::wire::WireOp],
+        template_ops: &[promptflow_core::wire::TemplateOp],
+        field_set: u32,
+    ) -> Result<Delta, String> {
+        let d = self.apply_remote_inner(
+            ops,
+            template_ops,
+            None,
+            &[],
+            &[],
+            false,
+            vec![(crate::sync::FIELD_SET_KEY.to_string(), field_set.to_string())],
             &Accepted::default(),
         )?;
         self.refresh_sync();
@@ -7370,11 +7407,12 @@ mod tests {
         let (_, a) = s.append_root(NodeKind::BulletPoint).unwrap();
         let a = a.new_node.unwrap();
         s.set_setting(CURSOR_KEY, "40").unwrap();
+        s.set_setting(crate::sync::FIELD_SET_KEY, "6").unwrap();
         s.configure_sync(SyncPhase::Seeded, SyncTarget::Leave).unwrap();
         assert_eq!(s.sync_phase(), SyncPhase::Unconfigured);
         assert!(s.get(a).is_some());
         assert_eq!(queued(&s), vec![(a, false)]);
-        for k in [MODE_KEY, SEEDED_KEY, BOOTSTRAPPED_KEY, CURSOR_KEY, HUB_ID_KEY, ATTENTION_KEY] {
+        for k in [MODE_KEY, SEEDED_KEY, BOOTSTRAPPED_KEY, CURSOR_KEY, HUB_ID_KEY, crate::sync::FIELD_SET_KEY, ATTENTION_KEY] {
             assert_eq!(s.get_setting(k), None, "{k}");
         }
         // Configured-but-off from here: deletes keep journalling.

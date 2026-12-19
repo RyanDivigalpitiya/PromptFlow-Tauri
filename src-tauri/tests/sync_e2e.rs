@@ -12,11 +12,11 @@
 //! check on real hardware are the UI ones (does the panel say the right thing, does the
 //! indicator appear), not the convergence.
 
-use promptflow_core::wire::{HealthResponse, SnapshotResponse, WireNode};
+use promptflow_core::wire::{HealthResponse, SnapshotResponse, WireNode, FIELD_SET};
 use promptflow_tauri_lib::store::{Configured, Store, SyncPhase, SyncTarget};
 use promptflow_tauri_lib::sync::{
     self as client, run_cycle, run_cycle_with, Cycle, CycleError, Secrets, CURSOR_KEY,
-    HUB_ID_KEY, MODE_KEY, SEEDED_KEY,
+    FIELD_SET_KEY, HUB_ID_KEY, MODE_KEY, SEEDED_KEY,
 };
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
@@ -440,6 +440,7 @@ impl Device {
             s.set_setting(MODE_KEY, "seed").unwrap();
             s.set_setting(SEEDED_KEY, "1").unwrap();
             s.set_setting(HUB_ID_KEY, &hub_id).unwrap();
+            s.set_setting(FIELD_SET_KEY, &FIELD_SET.to_string()).unwrap();
             s.set_sync_enabled(true).unwrap();
             assert_eq!(s.sync_phase(), SyncPhase::Seeded);
         });
@@ -988,6 +989,122 @@ fn a_tracker_role_crosses_and_survives_a_move_on_the_other_device() {
     }
     mac.sync();
     assert_eq!(mac.with(|st| st.outbox_count()), 0, "a converged device owes the hub nothing");
+}
+
+/// Turn `dev` into a device whose copy was pulled by a build from before FIELD_SET 6 and has just
+/// been upgraded: every row at the clocks the hub has, its `trackerRole` dropped, the cursor past
+/// them all, and no field set recorded. Straight into its file with the store closed, because no
+/// path of THIS build leaves a role off at an unchanged clock.
+fn as_pulled_by_an_older_build(dev: Device) -> Device {
+    let Device { name, store, secrets, dir } = dev;
+    drop(store);
+    let file = dir.path().join("promptflow.sqlite");
+    let db = rusqlite::Connection::open(&file).unwrap();
+    db.execute("UPDATE nodes SET tracker_role = NULL", []).unwrap();
+    db.execute("DELETE FROM settings WHERE key = ?1", [FIELD_SET_KEY]).unwrap();
+    drop(db);
+    Device { name, store: Mutex::new(Store::open(&file).unwrap()), secrets, dir }
+}
+
+/// A project, a stage under it and a phase under that, promoted on `mac` and synced there.
+fn promoted_on(mac: &Device) -> (Uuid, Uuid, Uuid) {
+    use promptflow_core::TrackerRole;
+    let p = typed(mac, "Project");
+    let s = typed_under(mac, p, "Stage one");
+    let x = typed_under(mac, s, "Phase one");
+    mac.with(|st| st.set_tracker_role(p, Some(TrackerRole::Project)).unwrap());
+    mac.with(|st| st.set_tracker_role(s, Some(TrackerRole::Stage)).unwrap());
+    mac.sync();
+    (p, s, x)
+}
+
+/// Ryan's iPhone, 2026-12-19: it pulled his projects on a build that did not know `trackerRole`,
+/// was upgraded, and went on from its cursor — no role, so no phase chip and no stage bar in its
+/// focus pane, and its next completion or move of such a row would have pushed the structure group
+/// without the role and wiped it everywhere. The first cycle of the upgraded build reads the hub's
+/// outline once more BEFORE it pushes: the roles are back, the hub's are never touched, and what
+/// this device did meanwhile still goes up. Once — the next cycle reads no snapshot.
+#[test]
+fn an_upgrade_re_reads_what_the_older_build_dropped_before_it_pushes() {
+    use promptflow_core::tracker::EffectiveRole::{Phase, Project, Stage};
+    let hub = HubProcess::start();
+    let mac = Device::new("mac", &hub);
+    let phone = Device::new("phone", &hub);
+    let (p, s, x) = promoted_on(&mac);
+    phone.sync();
+
+    let phone = as_pulled_by_an_older_build(phone);
+    assert_eq!(tracked(&phone, p), None, "the state the old build left");
+    let cursor = phone.with(|st| st.sync_cursor());
+    // Work made on the phone before its first sync: a new row under the phase, the phase's text.
+    tick();
+    let todo = typed_under(&phone, x, "From the phone");
+    phone.with(|st| st.set_text(x, "Phase one, retyped".into(), None, None, None).unwrap());
+
+    let c = phone.sync_report();
+    assert!(c.reread, "the upgraded build read the outline again");
+    for dev in [&phone, &mac] {
+        dev.sync();
+        assert_eq!(tracked(dev, p), Some(Project), "{}", dev.name);
+        assert_eq!(tracked(dev, s), Some(Stage { project: p, number: 1 }), "{}", dev.name);
+        assert_eq!(tracked(dev, x), Some(Phase { project: p, stage: s, number: 1 }), "{}", dev.name);
+        assert_eq!(dev.text(x).as_deref(), Some("Phase one, retyped"), "{}", dev.name);
+        assert_eq!(dev.text(todo).as_deref(), Some("From the phone"), "{}", dev.name);
+    }
+    assert_eq!(hub_role(&hub, p).as_deref(), Some("project"));
+    assert_eq!(hub_role(&hub, s).as_deref(), Some("stage"));
+    assert!(phone.with(|st| st.sync_cursor()) >= cursor, "the cursor never went back");
+
+    // And the edit that used to wipe it: the phone moves the stage's own row now.
+    tick();
+    phone.with(|st| st.toggle_completed(s).unwrap());
+    let c = phone.sync_report();
+    assert!(!c.reread, "once per field set");
+    mac.sync();
+    assert_eq!(hub_role(&hub, s).as_deref(), Some("stage"), "the completion carried the role");
+    assert!(mac.node(s).unwrap().is_completed);
+    assert_eq!(phone.with(|st| st.conflict_count()), 0, "a re-read keeps nothing as a conflict");
+}
+
+/// The re-read moves no cursor and offers nothing: a delete made elsewhere before the phone's first
+/// upgraded cycle is still pulled, and a row the phone itself deleted does not come back.
+#[test]
+fn an_upgrade_re_read_resurrects_nothing_and_re_offers_nothing() {
+    let hub = HubProcess::start();
+    let mac = Device::new("mac", &hub);
+    let phone = Device::new("phone", &hub);
+    let (p, ..) = promoted_on(&mac);
+    let (gone, mine) = (typed(&mac, "Deleted on the Mac"), typed(&mac, "Deleted on the phone"));
+    mac.sync();
+    phone.sync();
+    let phone = as_pulled_by_an_older_build(phone);
+    tick();
+    mac.with(|st| st.delete(gone).unwrap());
+    mac.sync();
+    phone.with(|st| st.delete(mine).unwrap());
+    let c = phone.sync_report();
+    assert!(c.reread);
+    assert!(phone.node(gone).is_none() && phone.node(mine).is_none());
+    assert_eq!(phone.with(|st| st.pending_count()), 0, "only its own delete was owed, and it went");
+    mac.sync();
+    assert!(mac.node(mine).is_none(), "the phone's delete reached the Mac");
+    assert!(mac.node(p).is_some());
+    assert_eq!(mac.count(), phone.count());
+}
+
+/// A device that seeded or joined under this build holds a whole copy already: nothing is read twice.
+#[test]
+fn a_seeder_and_a_joiner_never_re_read() {
+    let hub = HubProcess::start();
+    let mac = seeded_mac(&hub);
+    let joiner = Device::fresh("joiner", &hub.url);
+    joiner.join().unwrap();
+    for dev in [&mac, &joiner] {
+        for _ in 0..3 {
+            assert!(!dev.sync_report().reread, "{}", dev.name);
+        }
+        assert_eq!(dev.with(|s| s.sync_field_set()), FIELD_SET, "{}", dev.name);
+    }
 }
 
 /// D6 meets the content clock. A promotion bolds the node's text in the same commit as the

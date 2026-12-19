@@ -47,6 +47,11 @@ pub const EPOCH_KEY: &str = "sync.epoch";
 pub const ATTENTION_KEY: &str = "sync.attention";
 /// The hub's restore generation, as last seen (`restoreGen`, FIELD_SET 5; absent = 0).
 pub const RESTORE_GEN_KEY: &str = "sync.restore_gen";
+/// The `FIELD_SET` this store's copy of the outline is WHOLE under (absent = before 6): what a
+/// seed or a joiner's bootstrap leaves, and what `reread_for_new_fields` records. An older build
+/// drops a wire key it does not know as it pulls, and the cursor has moved past those rows, so a
+/// newer build must fetch them again — see there.
+pub const FIELD_SET_KEY: &str = "sync.field_set";
 /// What this device calls itself on the hub's status surface (the report's `label`). NOT
 /// `sync.*`, so a Join's wipe keeps it; not on the webview's allow-list (Phase 5 sets it
 /// only from a test or the playground); absent = `default_label`.
@@ -813,6 +818,8 @@ struct Begin {
     cursor: i64,
     hub_id: Option<String>,
     restore_gen: i64,
+    /// The field set this store's copy is whole under (`FIELD_SET_KEY`).
+    field_set: u32,
     attention: Option<String>,
     cfg: SyncConfig,
     /// What this device says about itself on this cycle's requests (never on health).
@@ -833,6 +840,7 @@ fn begin(state: &StoreState, secrets: &Secrets) -> Result<Begin, CycleError> {
         cursor: store.sync_cursor().unwrap_or(0),
         hub_id: store.sync_hub_id().map(str::to_string),
         restore_gen: store.sync_restore_gen(),
+        field_set: store.sync_field_set(),
         attention: store.sync_attention().map(str::to_string),
         report: report_of(&store, model),
         cfg,
@@ -1349,6 +1357,8 @@ pub struct Cycle {
     pub seeded: Option<usize>,
     /// This cycle was a joiner's bootstrap and nothing else (JoinPending).
     pub bootstrapped: bool,
+    /// This cycle re-read the hub's snapshot for the fields an older build dropped.
+    pub reread: bool,
 }
 
 /// ONE sync cycle: pull → apply → push → apply the repairs that came back.
@@ -1469,6 +1479,17 @@ pub fn run_cycle_with<'a>(
         cursor = pulled.latest_seq;
         if !pulled.has_more || !advanced {
             break;
+        }
+    }
+
+    // (3b) Before anything is pushed: whatever an older build dropped as it pulled.
+    if b.field_set < FIELD_SET {
+        match reread_for_new_fields(net, state, &b, &mut out, on_delta)? {
+            Answer::Same => {}
+            // Restored in the moment since the pull: handled as the pull would have.
+            Answer::Restored => return recover_from_snapshot(net, state, &b, out, on_delta),
+            Answer::Unnamed => return Err(CycleError::Failed(UNNAMED_HUB.into())),
+            Answer::Other => return stop_for_unknown_hub(state, &b),
         }
     }
 
@@ -2161,6 +2182,64 @@ fn come_back_now(nodes: (usize, usize), templates: (usize, usize, usize)) -> boo
     let more_templates =
         t_cleared > 0 && (t_shipped < t_read || t_read == TEMPLATE_BATCH_ROWS);
     more_nodes || more_templates
+}
+
+/// An app upgraded across a `FIELD_SET`: read the hub's whole outline once more.
+///
+/// A build that does not know a wire key drops it from every row it pulls, and the cursor moves
+/// past those rows — so the upgraded app carried on from that cursor and never saw the key. Ryan's
+/// iPhone (2026-12-19) pulled his Project Tracker's roles on a FIELD_SET 5 build, was upgraded, and
+/// showed no phase chip and no stage bar in its focus pane. Worse than the missing chips: its next
+/// STRUCTURE edit of such a row (a completion, a move, a pin) would have pushed the group without
+/// the role at a newer clock, wiping it on every device. Hence before the push, and a failure here
+/// fails the cycle: the queue waits rather than going out short of a field.
+///
+/// The snapshot is merged as a pull is. Every row the old build cut short carries the hub's own
+/// clocks, and a client takes a tie, so the hub's copy — with the key — stands; a row this device
+/// has edited since keeps its newer group. Nothing is re-offered, and the CURSOR does not move: a
+/// snapshot names no tombstones, so a delete between the last page and this must still be pulled.
+///
+/// Done once per field set, recorded with the merge in one transaction. Not recorded — and tried
+/// again next cycle — while the HUB is the older one: its snapshot would lack the key too.
+fn reread_for_new_fields(
+    net: Net,
+    state: &StoreState,
+    b: &Begin,
+    out: &mut Cycle,
+    on_delta: &mut dyn FnMut(crate::store::Delta),
+) -> Result<Answer, CycleError> {
+    let health = get_health(net, &b.cfg).map_err(CycleError::Failed)?;
+    match weigh_answer(b, health.hub_id.as_deref(), health.restore_gen) {
+        Answer::Same => {}
+        other => return Ok(other),
+    }
+    if health.field_set < FIELD_SET {
+        return Ok(Answer::Same);
+    }
+    let snap = get_snapshot(net, &b.cfg, &b.report).map_err(CycleError::Failed)?;
+    match weigh_answer(b, snap.hub_id.as_deref(), snap.restore_gen) {
+        Answer::Same => {}
+        other => return Ok(other),
+    }
+    let ops: Vec<WireOp> = snap.nodes.into_iter().map(WireOp::upsert).collect();
+    let template_ops: Vec<TemplateOp> = snap
+        .templates
+        .into_iter()
+        .map(|template| TemplateOp::Upsert { template })
+        .collect();
+    let applied = {
+        let mut store = state.lock().unwrap();
+        if store.sync_epoch() != b.epoch {
+            return Err(CycleError::Abandoned);
+        }
+        store.apply_reread(&ops, &template_ops, FIELD_SET)
+    };
+    match applied {
+        Ok(d) => on_delta(d),
+        Err(e) => return Err(CycleError::Failed(e)),
+    }
+    out.reread = true;
+    Ok(Answer::Same)
 }
 
 /// The 410 path — and the restored-hub path: the hub cannot serve our cursor, or it names
