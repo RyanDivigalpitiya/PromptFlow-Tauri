@@ -46,9 +46,9 @@ import { IconPlusRoundedCorners } from "../icons/IconPlusRoundedCorners";
  *
  * The +, zoom and ⋯ are the SPARC Design System's Plus-rounded corners, dot-arrow and 3-dot-large
  * icons (Ryan's 2026-12-19 mockup), sized in em by styles.css (`.row-icon-*`). On the desktop they sit
- * in ONE pill (`.row-actions.pill`): each button its icon with equal padding on all four sides, the
- * buttons tiling the pill edge to edge, so no slot width is set here. On mobile each keeps its slot
- * (`actionW`), which the finger cells are laid over. */
+ * in ONE pill (`.row-actions.pill`): each button its icon with equal padding (the pill's two ends a
+ * little more), the buttons tiling the pill edge to edge, so no slot width is set here. On mobile
+ * each keeps its slot (`actionW`), which the finger cells are laid over. */
 function TrailingCluster(p: {
   nodeId: string;
   hasChildren: boolean;

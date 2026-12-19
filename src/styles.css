@@ -1557,29 +1557,28 @@ body {
 
 /* The desktop's PILL (`caps.rowActionsPill`; Ryan's 2026-12-19 mockup): the +, zoom and ⋯ in
    one capsule, a fill a step lighter than the page (the mockup's #252526 on #1a1a1b is a
-   white wash of 0.048), the icons the mockup's #D6D6D6 (white at 0.82 there) brightening
-   to white under the pointer. Each button is its icon with EQUAL padding on all four
-   sides, and the buttons tile the pill edge to edge with none of their own: the ink sits
-   one padding from the pill's edge on every side and two between icons — the mockup's
-   proportions (85–92 above and below, 111–119 at the ends, 188–198 between, against an
-   icon of 223) — and the whole pill is a hit area, no dead gaps. The pill sets its height
-   (an icon plus two paddings, 1.01em) and its buttons stretch to it, so the dot-arrow's
-   viewBox, a hair taller than its ink, cannot make it taller. Fully rounded ends.
-   Motion (Ryan's row-hover rule): the reveal is INSTANT and the fade out 200ms — the
-   duration on the base rule, 0s in the hovered state. A divider keeps its own reveal
-   (`.line-content .row-actions`, later in this file: the clip and the fade on one clock). */
+   white wash of 0.048), the icons white at 0.65 — a little fainter than the mockup's
+   #D6D6D6 (0.82 there), Ryan's call once he saw it — brightening to white under the
+   pointer. Each button is its icon with EQUAL padding on all four sides, and the buttons
+   tile the pill edge to edge with none of their own: the ink sits one padding above and
+   below the icons and two between them, and the whole pill is a hit area, no dead gaps.
+   The ENDS are the stated exception (Ryan, 2026-12-19: "a little bit more left/right
+   padding"): the first button's left and the last's right are `--row-pill-end`, 0.1em
+   more than the rest — on the outer BUTTONS, not the pill, so the ends stay clickable. The
+   pill sets its height (an icon plus two paddings, 1.01em) and its buttons stretch to it,
+   so the dot-arrow's viewBox, a hair taller than its ink, cannot make it taller. Fully
+   rounded ends. Motion: none — it shows and goes at once with the row's hover (Ryan,
+   2026-12-19: a 200ms fade out was tried and he asked for it gone). A divider keeps its own
+   reveal (`.line-content .row-actions`, later in this file: the clip and the fade on one
+   clock). */
 .row-actions.pill {
   --row-pill-pad: 0.23em;
+  --row-pill-end: 0.33em;
   height: calc(var(--row-icon) + 2 * var(--row-pill-pad));
   align-items: stretch;
   border-radius: 999px;
   background: rgba(255, 255, 255, 0.05);
-  transition: opacity 200ms ease;
-}
-
-.firstline:hover .row-actions.pill,
-.prompt-wrap:hover .row-actions.pill {
-  transition-duration: 0s;
+  transition: none;
 }
 
 .row-actions.pill .row-action {
@@ -1587,8 +1586,16 @@ body {
   height: auto;
   padding: var(--row-pill-pad);
   border-radius: 0;
-  color: rgba(255, 255, 255, 0.82);
+  color: rgba(255, 255, 255, 0.65);
   transition: color 200ms ease;
+}
+
+.row-actions.pill .row-action:first-child {
+  padding-left: var(--row-pill-end);
+}
+
+.row-actions.pill .row-action:last-child {
+  padding-right: var(--row-pill-end);
 }
 
 .row-actions.pill .row-action:hover {

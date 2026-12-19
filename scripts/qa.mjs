@@ -798,9 +798,11 @@ await shot("bullet-hover", bulletRow);
 // ---- 2b. The row's pill (Ryan's 2026-12-19 mockup) ---------------------------
 qaSection("2b. The row's pill");
 // One capsule holding the SPARC Design System's Plus-rounded corners, dot-arrow and 3-dot-large
-// icons: a white wash, fully rounded, each button its icon with EQUAL padding on all four sides
-// and the buttons tiling it edge to edge — so the INK sits one padding from the pill's edge on
-// every side (Ryan reads the ink, not the box) and two between icons. Read off the bullet row.
+// icons: a white wash, fully rounded, each button its icon with EQUAL padding and the buttons tiling
+// it edge to edge — so the INK sits one padding above and below (Ryan reads the ink, not the box)
+// and two between icons — except at the pill's two ends, a little more (Ryan, 2026-12-19), carried
+// by the outer buttons. It shows and goes at once (he had the 200ms fade out taken off). Read off
+// the bullet row.
 const pillRead = (row) =>
   row.evaluate((el) => {
     const acts = el.querySelector(".row-actions");
@@ -860,7 +862,7 @@ await page.mouse.move(zoomBox.x + zoomBox.width / 2, zoomBox.y + zoomBox.height 
 await page.waitForTimeout(300);
 const pillOnZoom = await pillRead(bulletRow);
 await shot("pill-zoom-hover", bulletRow);
-// Out: the pill fades (frames strictly between 0 and 1), and every button's colour has its fade too.
+// Out: the pill goes at once (no frame strictly between 1 and 0).
 const pillOutFrames = pillFrames(320);
 await page.mouse.move(5, 5);
 const pillOut = await pillOutFrames;
@@ -33729,14 +33731,14 @@ const checks = [
   ["bullet: the run hugs the end of the text", bullet.btns[0].top >= 0 && bullet.groups === 0],
   ["pill: the +, zoom and ⋯ are one capsule — the desktop's `pill`, fully rounded, a white wash of 0.05, no padding of its own", pillHovered.cls === "row-actions pill" && pillHovered.radius >= pillHovered.pill.h / 2 && pillHovered.bg === "rgba(255, 255, 255, 0.05)" && pillHovered.padding.every((v) => v === 0)],
   ["pill: each is an SVG icon (the SPARC Design System's), no text glyph", pillHovered.btns.length === 3 && pillHovered.btns.every((b) => b.svg === 1 && b.text === "" && !!b.ink)],
-  ["pill: every button's COMPUTED padding is equal on all four sides, and the same on all three", (() => { const p0 = pillHovered.btns[0]?.pad[0]; return p0 > 2 && pillHovered.btns.every((b) => b.pad.every((v) => Math.abs(v - p0) < 0.01)); })()],
+  ["pill: every button's COMPUTED padding is one value above, below and between icons, and the pill's two ends (the +'s left, the ⋯'s right) a little more — 0.1em (Ryan, 2026-12-19)", (() => { const [a, z, m] = pillHovered.btns, P = a?.pad[0], E = a?.pad[3], fs = 16; const same = (v) => Math.abs(v - P) < 0.01; return P > 2 && Math.abs(E - P - 0.1 * fs) < 0.05 && Math.abs(m.pad[1] - E) < 0.01 && [a.pad[0], a.pad[1], a.pad[2], z.pad[0], z.pad[1], z.pad[2], z.pad[3], m.pad[0], m.pad[2], m.pad[3]].every(same); })()],
   ["pill: the buttons tile it edge to edge — no gap, the pill's full height", pillHovered.btns.every((b, i, all) => eq(b.box.t, pillHovered.pill.t, 0.05) && eq(b.box.b, pillHovered.pill.b, 0.05) && eq(b.box.l, i ? all[i - 1].box.r : pillHovered.pill.l, 0.05)) && eq(pillHovered.btns[2].box.r, pillHovered.pill.r, 0.05)],
-  ["pill: the INK sits one padding from the pill's edge — the + at its left, top and bottom, the ⋯ at its right — and two paddings between icons", (() => { const [a, z, m] = pillHovered.btns, P = a.pad[0], P2 = 2 * P; return eq(a.ink.l - pillHovered.pill.l, P, 0.5) && eq(a.ink.t - pillHovered.pill.t, P, 0.5) && eq(pillHovered.pill.b - a.ink.b, P, 0.5) && eq(pillHovered.pill.r - m.ink.r, P, 0.5) && eq(z.ink.l - a.ink.r, P2, 0.6) && eq(m.ink.l - z.ink.r, P2, 0.6); })()],
+  ["pill: the INK sits one padding above and below the + and two between icons, and the end padding from the pill's ends — the + at its left, the ⋯ at its right", (() => { const [a, z, m] = pillHovered.btns, P = a.pad[0], E = a.pad[3], P2 = 2 * P; return E > P + 1 && eq(a.ink.l - pillHovered.pill.l, E, 0.5) && eq(a.ink.t - pillHovered.pill.t, P, 0.5) && eq(pillHovered.pill.b - a.ink.b, P, 0.5) && eq(pillHovered.pill.r - m.ink.r, E, 0.5) && eq(z.ink.l - a.ink.r, P2, 0.6) && eq(m.ink.l - z.ink.r, P2, 0.6); })()],
   ["pill: the + and the dot-arrow's ink are the same height (the mockup's 223 and 225), the dots' 0.46 of it", (() => { const [a, z, m] = pillHovered.btns.map((b) => b.ink.b - b.ink.t); return eq(a, z, 0.4) && eq(m / a, 0.462, 0.03); })()],
   ["pill: shorter than the row's line and centred on it", pillHovered.pill.h < pillHovered.clusterH && eq((pillHovered.pill.t + pillHovered.pill.b) / 2, pillHovered.clusterMid, 0.25)],
-  ["pill: its icons are the mockup's #D6D6D6 (white at 0.82), and the one under the pointer brightens to white at once (0s) and fades back (0.2s)", pillHovered.btns.every((b) => b.color === "rgba(255, 255, 255, 0.82)" && b.dur === "0.2s") && JSON.stringify(pillLog.onZoom) === JSON.stringify([["Add node", "rgba(255, 255, 255, 0.82)", "0.2s"], ["Zoom in", "rgb(255, 255, 255)", "0s"], ["Node menu", "rgba(255, 255, 255, 0.82)", "0.2s"]])],
-  ["pill: the row's hover shows it at once (hovered duration 0s) and its leaving fades it (0.2s at rest)", pillHovered.opacity === 1 && pillHovered.dur === "0s" && pillLog.rest.opacity === 0 && pillLog.rest.dur === "0.2s"],
-  ["pill: …the FADE OUT, frame by frame: at least three frames strictly between 1 and 0, then 0", pillLog.out.filter((v) => v > 0 && v < 1).length >= 3 && pillLog.out.at(-1) === 0],
+  ["pill: its icons are white at 0.65 (a little fainter than the mockup's #D6D6D6, Ryan, 2026-12-19), and the one under the pointer brightens to white at once (0s) and fades back (0.2s)", pillHovered.btns.every((b) => b.color === "rgba(255, 255, 255, 0.65)" && b.dur === "0.2s") && JSON.stringify(pillLog.onZoom) === JSON.stringify([["Add node", "rgba(255, 255, 255, 0.65)", "0.2s"], ["Zoom in", "rgb(255, 255, 255)", "0s"], ["Node menu", "rgba(255, 255, 255, 0.65)", "0.2s"]])],
+  ["pill: no transition either way — the row's hover shows it and its leaving hides it at once (0s hovered and at rest; Ryan had the 200ms fade out taken off)", pillHovered.opacity === 1 && pillHovered.dur === "0s" && pillLog.rest.opacity === 0 && pillLog.rest.dur === "0s"],
+  ["pill: …the leaving, frame by frame: no frame strictly between 1 and 0, and it ends at 0", pillLog.out.some((v) => v === 0) && pillLog.out.every((v) => v === 0 || v === 1)],
   ["pill: …the reveal, frame by frame: no frame between 0 and 1 — the first frame that changed is 1", pillLog.in.some((v) => v === 1) && pillLog.in.every((v) => v === 0 || v === 1)],
   ["arrows: a click puts the caret in the clicked row", arrows.startedIn === "A checkbox child"],
   ["arrows: ↓ steps over a nested divider", arrows.downOverNested === "After the nested divider"],

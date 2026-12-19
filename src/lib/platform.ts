@@ -202,9 +202,9 @@ export const caps: Readonly<{
    * the soft keyboard still up. The Mac's mousedown defocuses, as it always has. */
   rowActionsKeepCaret: boolean;
   /** A row's +, zoom and ⋯ sit in ONE pill (Ryan's 2026-12-19 mockup): a fill a step lighter than
-   * the page, fully rounded ends, each button its icon with equal padding on all four sides, the
-   * buttons tiling it edge to edge — so a prompt's three run along its panel's top edge in one pill
-   * rather than splitting down it. It shows at once on the row's hover and fades out over 200 ms.
+   * the page, fully rounded ends, each button its icon with equal padding (the pill's two ends a
+   * little more), the buttons tiling it edge to edge — so a prompt's three run along its panel's top
+   * edge in one pill rather than splitting down it. It shows and goes at once with the row's hover.
    * The desktop only: mobile keeps its slots (each `disclosureWidth`, or a finger pitch apart in a
    * regular-width iPad window) and the finger cells laid over them, and takes only the new icons —
    * the pill there waits for Ryan's word. */
