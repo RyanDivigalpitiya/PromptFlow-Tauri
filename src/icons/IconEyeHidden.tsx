@@ -1,7 +1,7 @@
 // @sparc-design-system icon=Eye-Hidden.svg sha=8e9a321 role=adopted
 // Copied from SPARC_DESIGN_SYSTEM — tune it there, then re-adopt; do not edit this copy in place.
 // Converted from SPARC_DESIGN_SYSTEM/assets/Icons/Eye-Hidden.svg: the TopBar's hide-completed
-// button while completed rows are HIDDEN, in the desktop's right pill (Ryan's 2026-12-19 toolbar
+// button while completed rows are HIDDEN, in the TopBar's right pill (Ryan's 2026-12-19 toolbar
 // mockup; `IconEyeVisible` while they show). Fill-only — its one hard-coded fill (#9E9E9E) is
 // `currentColor`, so the button's colour paints it. The asset's own viewBox (84 × 68, NOT square: a
 // wide eye) is kept and its `width` / `height` (px) dropped, so the caller sizes it as a rectangle.

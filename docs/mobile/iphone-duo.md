@@ -28,6 +28,8 @@ Measured on the simulator (iOS 27.3) and confirmed on the device. `viewport-fit`
 
 A phone page is laid out by its width, live (`src/lib/platform.ts`). Below **700 px** the focus pane is the iPhone's overlay drawer, and from 700 it is the iPad's in-grid sidebar. Below **600 px** Settings and the template editor are full-screen, and from 600 they use the iPad's popover and centred sheet. So the open Duo turned tall (669) keeps the drawer, as Apple's own split view does at that width, but has centred sheets. `PHONE_REGULAR_LAYOUT = false` reverts to the iPhone layout at every width. The pane's open state at regular width is the persisted preference; the drawer's is session-only, and an open sidebar becomes an open drawer when the phone closes, except while editing. What stays with the phone idiom whatever the width: Undo at every width, the keyboard toolbar's order, the hide key ending an edit, the hidden shortcut hint, and the row actions (since 2026-12-04 the phone's rows have no +, zoom or ⋯ — their actions are on the keyboard toolbar, and holding a row starts Select).
 
+**The outliner's PROJECT / STAGE / PHASE chips** show from that same 700 px line (Ryan, 2026-12-19): with the phone unfolded and held wide, and only then. They appear and go as the phone turns or folds, with no reload (`trackerChipsShown`, `src/state/tracker.ts`). Nothing else of the Project Tracker comes with them.
+
 ## Nothing lost across a fold
 
 - **The outline keeps its place** when the width changes (phone only; it stands down while a field is focused, when the caret follow owns scrolling).
@@ -37,6 +39,8 @@ A phone page is laid out by its width, live (`src/lib/platform.ts`). Below **700
 ## The checks
 
 `scripts/sim-duo-check.sh` makes its own Duo simulator device, installs an `ios-x27.sh --sim` app and gates `sdk`, `launch`, `safe-outer`, `open-wide`, `turned-tall`, `close-layout`, `keep-state` and `keyboard-inner` (`docs/mobile/phase15-gating.json`, pinned by `src/spike/duoCheck.test.ts`). `scripts/sim-duo-pose.sh` sets the simulator's pose headlessly through a UI test (`scripts/duo-pose/`, `XCUIDevice.shared.hinge`, angles in radians; reach 0 and π from at least 10° away). `simkeys` reaches the outer display with `SIMKEYS_SCREEN_ID=1` (its default target reaches only the inner display). Screenshots need `--display=<id>`, and the TVOut, CarPlay and Resizable ports hang, so time-limit each. qa section 27 holds the Duo's pages and a live resize sweep.
+
+**A known intermittent in `keyboard-inner`** (one run of three on 2026-12-19, the same app each time): on the turn, iOS sometimes hides the keyboard about 27 ms BEFORE the window's bounds change rather than just after. G4-1's end is then armed, and disarmed by the keyboard coming back (`kb-end` reads `["keyboard"]`, 34 ms later); the edit was kept every time. The check still says the turn must arm nothing, so it reads FAILED. Re-run it only when the FAIL line shows exactly that verdict and the step after it, the edit kept across the turn, is ok; a `kb-end` of `ended` is a real failure.
 
 ## Not done, carried to a later release
 

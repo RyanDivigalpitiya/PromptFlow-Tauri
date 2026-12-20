@@ -3284,18 +3284,13 @@ const dockGeom = () =>
   dk.evaluate(() => {
     const btn = document.querySelector('.topbar button[aria-label="Focus sidebar"]');
     const shell = document.querySelector(".focus-pane-shell");
-    const fill = btn?.querySelector('svg rect[fill="currentColor"]');
     return {
       sidebar: document.querySelector(".app-body").classList.contains("sidebar"),
       switchers: document.querySelectorAll('button[aria-label="Switch focus pane layout"]').length,
       stars: [...document.querySelectorAll(".topbar button")].filter((x) => x.textContent.includes("★")).length,
       hasButton: !!btn,
       text: btn?.textContent.trim() ?? null,
-      // The filled region of the glyph: the left COLUMN (4.1 wide, full height) is the
-      // sidebar form; the top form fills a full-width 4.1-tall strip instead.
-      glyph: fill ? `${fill.getAttribute("width")}x${fill.getAttribute("height")}` : null,
-      // Since the 2026-12-19 toolbar pills the desktop draws the SPARC Design System's Sidebar-Closed /
-      // -Open, named by class.
+      // The SPARC Design System's Sidebar-Closed / -Open (the 2026-12-19 toolbar pills), named by class.
       icon: btn?.querySelector("svg")?.getAttribute("class") ?? null,
       pressed: btn?.getAttribute("aria-pressed") ?? null,
       active: btn?.classList.contains("active") ?? null,
@@ -3745,7 +3740,7 @@ const syncChecks = [
 qaSection('13. Settings ▸ Sync: the conflicts list (D8)');
 // Text a sync merge replaced is kept on the device (`cargo test` and the e2e suite pin
 // WHAT is kept; this pins how it is shown). The TopBar flags it in any phase — a plain
-// cloud with an amber dot, not the failure's slashed one — and a click opens Settings with
+// amber warning cloud, not the failure's crossed one — and a click opens Settings with
 // the list scrolled into view. Copy writes exactly `copyText` (the clipboard is stubbed
 // and its argument recorded); Dismiss sends the id; Dismiss all asks in-app first. Every
 // padded box is equal on all four sides, measured as COMPUTED padding, and an entry's
@@ -3801,7 +3796,8 @@ const kIndicator = await kp.evaluate(() => {
   return {
     title: b.title,
     label: b.getAttribute("aria-label"),
-    slash: !!b.querySelector("line"),
+    cloud: [...b.classList].find((c) => c.startsWith("sync-cloud-")) ?? null,
+    color: getComputedStyle(b).color,
     dot: !!dot,
     dotColor: dcs?.backgroundColor ?? null,
     dotPadding: dcs ? [dcs.paddingTop, dcs.paddingRight, dcs.paddingBottom, dcs.paddingLeft] : null,
@@ -3937,7 +3933,7 @@ const kGone = await kp.evaluate(() => ({
   list: !!document.querySelector(".sync-conflicts-block"),
   indicator: !!document.querySelector(".sync-indicator"),
 }));
-// Trouble AND kept text: the slashed cloud keeps its alarm, and the dot and the count ride on it.
+// Trouble AND kept text: the crossed cloud keeps its alarm, and the dot and the count ride on it.
 await kp.evaluate((st) => {
   window.__PF_QA_CONFLICTS = [{ id: 20, record: "node", recordId: "n1", cause: "replaced", lostText: "x", lostNote: "", lostAt: 1, wonText: "y", wonAt: 2, capturedAt: Date.now() }];
   window.__PF_QA_EVENT("sync://status", { ...st, configured: true, failures: 2, error: "the sync server is not answering", conflicts: 1, conflictsRev: 9 });
@@ -3945,13 +3941,13 @@ await kp.evaluate((st) => {
 await kp.waitForTimeout(100);
 const kBoth = await kp.evaluate(() => {
   const b = document.querySelector(".sync-indicator");
-  return b && { label: b.getAttribute("aria-label"), title: b.title, slash: !!b.querySelector("line"), dot: !!b.querySelector(".sync-indicator-dot") };
+  return b && { label: b.getAttribute("aria-label"), title: b.title, cloud: [...b.classList].find((c) => c.startsWith("sync-cloud-")) ?? null, dot: !!b.querySelector(".sync-indicator-dot"), dotPadding: (() => { const d = b.querySelector(".sync-indicator-dot"); const c = d && getComputedStyle(d); return c ? [c.paddingTop, c.paddingRight, c.paddingBottom, c.paddingLeft] : null; })() };
 });
 const allEqual = (pads) => pads.length > 0 && pads.every((p) => new Set(p).size === 1 && p[0] !== "0px");
 const allZero = (pads) => pads.every((p) => p.every((v) => v === "0px"));
 const conflictChecks = [
-  ["conflicts: the indicator shows with no failures (any phase), a plain cloud with an amber dot, and its title names the count", kIndicator.title === "3 sync conflicts kept — see Settings ▸ Sync" && kIndicator.label === kIndicator.title && !kIndicator.slash && kIndicator.dot && /255, 186, 74/.test(kIndicator.dotColor ?? "")],
-  ["conflicts: …the dot is a bare circle (no padding)", allZero([kIndicator.dotPadding ?? ["1px"]])],
+  ["conflicts: the indicator shows with no failures (any phase), the SPARC Design System's amber warning cloud with no dot on it, and its title names the count", kIndicator.title === "3 sync conflicts kept — see Settings ▸ Sync" && kIndicator.label === kIndicator.title && kIndicator.cloud === "sync-cloud-warning" && kIndicator.color === "rgb(255, 147, 0)" && !kIndicator.dot],
+  ["conflicts: …the dot on the crossed cloud is a bare circle (no padding)", allZero([kBoth?.dotPadding ?? ["1px"]])],
   ["conflicts: a click opens Settings with the list scrolled into view", kOpen.scrolled && kOpen.inView],
   ["conflicts: entries newest first, each with its cause", kOpen.head === "Kept from sync conflicts · 3" && kOpen.rows.length === 3 && kOpen.rows[0].meta.startsWith("Another device's edit — replaced by yours ·") && kOpen.rows[1].meta.startsWith("Your edit — replaced by a newer one from another device ·") && kOpen.rows[2].meta.startsWith("Your template edit — the template was deleted on another device ·")],
   ["conflicts: the kept text as typed (pre-wrap), its note, and what it is now — no 'now' for a delete", kOpen.rows[1].lost === "  my draft\nsecond line" && kOpen.rows[1].lostWhiteSpace === "pre-wrap" && kOpen.rows[1].note === "my note" && kOpen.rows[1].won === "Now: their newer draft" && kOpen.rows[2].won === null && kOpen.rows[2].note === "# Plan\n- one"],
@@ -3962,7 +3958,7 @@ const conflictChecks = [
   ["conflicts: Dismiss all asks in-app first, saying the text goes for good", /^Dismiss all 2\? The kept text is gone for good\./.test(kAsk.ask ?? "") && kAsk.calls === 0],
   ["conflicts: …once confirmed it dismisses only what the panel showed: the invoke carries upTo = 14 (the newest id shown), and an entry kept meanwhile (15) survives and shows", kAll.calls === 1 && kAll.args?.upTo === 14 && JSON.stringify(kAll.left) === "[15]" && JSON.stringify(kAll.rows) === JSON.stringify(["kept while you were deciding"])],
   ["conflicts: …and once that one is dismissed too, the list and the indicator are gone", !kGone.list && !kGone.indicator],
-  ["conflicts: failures AND kept text: the slashed cloud, the dot, and both in the label", kBoth?.slash && kBoth.dot && kBoth.label === "Sync needs attention · 1 sync conflict kept — see Settings ▸ Sync" && /the sync server is not answering · 1 sync conflict kept/.test(kBoth.title)],
+  ["conflicts: failures AND kept text: the crossed cloud, the dot, and both in the label", kBoth?.cloud === "sync-cloud-failure" && kBoth.dot && kBoth.label === "Sync needs attention · 1 sync conflict kept — see Settings ▸ Sync" && /the sync server is not answering · 1 sync conflict kept/.test(kBoth.title)],
   ["conflicts: every padded box is padded equally on all four sides (computed)", allEqual(kPads[".sync-conflict"]) && allEqual(kPads[".sync-conflict .mini-btn"]) && allEqual(kPads[".sync-conflicts-head .mini-btn"]) && allEqual(kPads[".settings-panel"]) && allEqual([kAskPads])],
   ["conflicts: the bare list, head and actions row carry no padding", allZero(kPads[".sync-conflicts"]) && allZero(kPads[".sync-conflicts-block"]) && allZero(kPads[".sync-conflicts-head"]) && allZero(kPads[".sync-conflict-actions"])],
   ["conflicts: an entry's VISIBLE insets are its padding on top, bottom and left (to the text and buttons)", kInsets.length === 3 && kInsets.every(([t, bt, l, p]) => Math.max(t, bt, l) - Math.min(t, bt, l) <= 0.6 && Math.abs(l - p) <= 0.6)],
@@ -5393,14 +5389,15 @@ const TB_NODES = [
 const TB_SNAPSHOT = { rev: 1, nodes: TB_NODES, canUndo: false, canRedo: false };
 const tbCount = (pg, cmd) => pg.evaluate((c) => window.__PF_QA_CALLS.filter((x) => x.cmd === c).length, cmd);
 /** The strip as laid out: its computed side padding, ‹'s left edge, the drag regions on the
- * page, `--pf-wc-left`, and the focus button's names and glyph (the filled rect's size). */
+ * page, `--pf-wc-left`, and the focus button's names and the dock its icon draws (the sidebar
+ * icon, a quarter turn on for the strip on top). */
 const tbLook = (pg) =>
   pg.evaluate(() => {
     const bar = document.querySelector(".topbar");
     const cs = getComputedStyle(bar);
     const back = document.querySelector(".topbar-left .bar-btn");
     const focus = document.querySelector('.topbar-right .bar-btn[aria-pressed]');
-    const fill = focus?.querySelector('rect[fill="currentColor"]');
+    const icon = focus?.querySelector("svg")?.getAttribute("class") ?? null;
     return {
       padLeft: cs.paddingLeft,
       padRight: cs.paddingRight,
@@ -5410,7 +5407,7 @@ const tbLook = (pg) =>
       stripDrag: document.querySelector(".tpl-drag-strip")?.getAttribute("data-tauri-drag-region") ?? null,
       wcLeft: document.documentElement.style.getPropertyValue("--pf-wc-left"),
       focus: focus
-        ? { label: focus.getAttribute("aria-label"), title: focus.getAttribute("title"), glyph: fill ? `${fill.getAttribute("width")}x${fill.getAttribute("height")}` : null, icon: focus.querySelector("svg")?.getAttribute("class") ?? null }
+        ? { label: focus.getAttribute("aria-label"), title: focus.getAttribute("title"), glyph: icon && (/\btb-ico-top\b/.test(icon) ? "top" : "sidebar"), icon }
         : null,
     };
   });
@@ -5533,7 +5530,7 @@ const plLook = (pg) =>
     const firstPadTop = items[0] ? parseFloat(getComputedStyle(items[0]).paddingTop) : 0;
     const lastPadBottom = items.at(-1) ? parseFloat(getComputedStyle(items.at(-1)).paddingBottom) : 0;
     const btn = document.querySelector('.topbar-right .bar-btn[aria-pressed]');
-    const fill = btn?.querySelector('rect[fill="currentColor"]');
+    const icon = btn?.querySelector("svg")?.getAttribute("class") ?? null;
     const a = document.activeElement;
     return {
       sidebar: body.classList.contains("sidebar"),
@@ -5543,7 +5540,7 @@ const plLook = (pg) =>
       body: { top: r1(body.getBoundingClientRect().top), h: r1(body.getBoundingClientRect().height) },
       outline: { left: r1(or.left), top: r1(or.top), w: r1(or.width) },
       topbarBottom: r1(tr.bottom),
-      glyph: fill ? `${fill.getAttribute("width")}x${fill.getAttribute("height")}` : null,
+      glyph: icon && (/\btb-ico-top\b/.test(icon) ? "top" : "sidebar"),
       button: btn ? { label: btn.getAttribute("aria-label"), title: btn.getAttribute("title") } : null,
       stars: [...document.querySelectorAll(".topbar button")].filter((x) => x.textContent.includes("★")).length,
       switchers: document.querySelectorAll('button[aria-label="Switch focus pane layout"]').length,
@@ -6127,11 +6124,9 @@ await pwDesk.close();
 
 // ---- 14b · the Settings gear on mobile (found in the Phase 2 check's shots) ---------------
 qaSection("14b · the Settings gear on mobile (found in the Phase 2 check's shots)");
-// iOS draws a bare ⚙ as the colour emoji — a metal cog among the TopBar's line icons — and its
-// text form (U+FE0E) came out smaller and lower than its neighbours (V5), so mobile DRAWS its
-// gear (caps.drawnGear): an SVG on the neighbours' 14-unit grid. Measured against the
-// Templates icon beside it: the same box, the same centre line, at the default font and at
-// ⌘+ (the TopBar's scale). The Mac keeps the bare U+2699 text it always had.
+// iOS draws a bare ⚙ as the colour emoji, so the gear is DRAWN (V5): the SPARC Design System's Gear, in
+// the pill on both platforms since 2026-12-19. Measured against the Templates icon beside it: no text,
+// the same colour and centre line, at the default font and at ⌘+ (the TopBar's scale).
 const gearOf = (pg) =>
   pg.evaluate(() => {
     const btn = document.querySelector('.topbar .bar-btn[title="Settings"]');
@@ -6143,7 +6138,7 @@ const gearOf = (pg) =>
     };
     return {
       text: [...(btn?.textContent ?? "")].map((c) => c.codePointAt(0).toString(16)),
-      svg: svg ? { ...box(svg), stroke: getComputedStyle(svg.querySelector("path")).strokeWidth, color: getComputedStyle(svg).color, cls: svg.getAttribute("class") } : null,
+      svg: svg ? { ...box(svg), color: getComputedStyle(svg).color, cls: svg.getAttribute("class") } : null,
       neighbour: nb ? { ...box(nb), color: getComputedStyle(nb).color } : null,
       btn: btn ? box(btn) : null,
     };
@@ -6423,18 +6418,18 @@ const shellChecks = [
   // the clause could not fail — T9. That no drag can start is Q2.8's: there is no region.)
   ["topbar: a press on the bare strip keeps the caret in its (empty) row — nothing pruned (Q2.9)", tbCaretBefore.node === "tb2" && (tbCaretBefore.cls ?? "").includes("node-editor") && tbAfterBar.active.node === "tb2" && (tbAfterBar.active.cls ?? "").includes("node-editor") && tbAfterBar.deletes === 0],
   ["topbar: …and a press on the template sheet's strip keeps the caret in the template's name, the sheet open (attack-p2-1 m10)", (tbStripBefore.cls ?? "").includes("tpl-name") && (tbAfterStrip.active.cls ?? "").includes("tpl-name") && tbAfterStrip.sheet],
-  ["topbar: the mobile focus button names the PANE — Show / Hide focus pane (⌥⇧F) — and draws the sidebar it is at 1024 (Q2.11)", tbPlain.focus?.label === "Focus pane" && tbPlain.focus.title === "Show focus pane (⌥⇧F)" && tbOpen.focus?.title === "Hide focus pane (⌥⇧F)" && tbPlain.focus.glyph === "4.1x10.8"],
+  ["topbar: the mobile focus button names the PANE — Show / Hide focus pane (⌥⇧F) — and draws the sidebar it is at 1024 (Q2.11)", tbPlain.focus?.label === "Focus pane" && tbPlain.focus.title === "Show focus pane (⌥⇧F)" && tbOpen.focus?.title === "Hide focus pane (⌥⇧F)" && tbPlain.focus.glyph === "sidebar"],
   ["topbar: the desktop keeps 84px for the traffic lights, its deep drag region, the sheet strip's region, its focus SIDEBAR words (and, since the 2026-12-19 pills, the Sidebar-Closed icon), and never asks for window controls (Q2.10)", tbDeskLook.padLeft === "84px" && tbDeskLook.padRight === "14px" && tbDeskLook.barDrag === "deep" && tbDeskLook.focus?.label === "Focus sidebar" && tbDeskLook.focus.title === "Show focus sidebar (⌥⇧F)" && tbDeskLook.focus.icon === "tb-icon tb-ico-sidebar" && tbDeskSheet.stripDrag === "true" && tbDeskLook.wcLeft === "" && tbDeskAsked === 0],
   // The focus pane placed by width (C8).
   ["dock: at 1024 the pane is the sidebar — opened, 280 wide, the outline beside it at 280 (Q2.12)", plRest.sidebar && !plRest.open && plWide.sidebar && plWide.open && plWide.shell.w === 280 && plWide.outline.left === 280],
   ["dock: at 699 it is the top strip — under the TopBar, the outline under it; the switch frame wears .no-anim, gone two frames later (Q2.13)", !plNarrow.sidebar && plNarrow.open && plNarrow.shell.top === plNarrow.topbarBottom && plNarrow.topbarBottom === 44 && plNarrow.outline.top === plNarrow.shell.bottom && plNoAnimSeen[0] === true && plNoAnimAfter === false],
   ["dock: the ±1 boundary, live — 700 the sidebar, 699 the strip (Q2.14)", plAt700.sidebar && !plAt699.sidebar],
   ["dock: back at 1024 the sidebar again, still open, and the caret never left its row through every switch (Q2.15)", plBack.sidebar && plBack.open && plBack.shell.w === 280 && plCaret === "pl3" && plNarrow.editorRow === "pl3" && plAt700.editorRow === "pl3" && plBack.editorRow === "pl3"],
-  ["dock: the mobile focus button draws the dock the pane is in — the sidebar at 1024, the strip at 699 (Q2.11)", plWide.glyph === "4.1x10.8" && plNarrow.glyph === "10.8x4.1" && plNarrow.button?.label === "Focus pane" && plNarrow.button.title === "Hide focus pane (⌥⇧F)"],
+  ["dock: the mobile focus button draws the dock the pane is in — the sidebar at 1024, the strip at 699 (Q2.11)", plWide.glyph === "sidebar" && plNarrow.glyph === "top" && plNarrow.button?.label === "Focus pane" && plNarrow.button.title === "Hide focus pane (⌥⇧F)"],
   ["dock: mobile never persists the dock — no stored window state names a layout", plStored.length > 0 && plStored.every((o) => !("focusPaneLayout" in o))],
   ["dock: mobile ignores pf.focusDockSwitcher and a persisted top dock — the sidebar at 1024, no ★, no switcher (Q2.16)", plSw.sidebar && plSw.open && plSw.stars === 0 && plSw.switchers === 0 && plSw.button?.label === "Focus pane"],
-  ["dock: an iPhone's focus pane at the Duo's outer page (382 × 644) is the left drawer — the sidebar dock, open, the button's left-column glyph, the outline still (0, 44, 382) under it (Q2.17; the strip until Phase 13; at 1100 until Phase 15)", plPh.sidebar && plPh.open && plPh.glyph === "4.1x10.8" && plPh.outline.left === 0 && plPh.outline.top === 44 && plPh.outline.w === 382 && plPh.shell.w === 280],
-  ["dock: …and its regular twin, the open Duo at 867 × 635, is the iPad's in-grid sidebar — open, 280 wide, the same glyph, the outline beside it at 280 and 587 wide (Phase 15, D15.2)", plPhW.sidebar && plPhW.open && plPhW.glyph === "4.1x10.8" && plPhW.shell.left === 0 && plPhW.shell.w === 280 && plPhW.outline.left === 280 && plPhW.outline.w === 587 && plPhW.outline.top === 44],
+  ["dock: an iPhone's focus pane at the Duo's outer page (382 × 644) is the left drawer — the sidebar dock, open, the button's left-column glyph, the outline still (0, 44, 382) under it (Q2.17; the strip until Phase 13; at 1100 until Phase 15)", plPh.sidebar && plPh.open && plPh.glyph === "sidebar" && plPh.outline.left === 0 && plPh.outline.top === 44 && plPh.outline.w === 382 && plPh.shell.w === 280],
+  ["dock: …and its regular twin, the open Duo at 867 × 635, is the iPad's in-grid sidebar — open, 280 wide, the same glyph, the outline beside it at 280 and 587 wide (Phase 15, D15.2)", plPhW.sidebar && plPhW.open && plPhW.glyph === "sidebar" && plPhW.shell.left === 0 && plPhW.shell.w === 280 && plPhW.outline.left === 280 && plPhW.outline.w === 587 && plPhW.outline.top === 44],
   ["dock: a sidebar persisted 640 wide never squeezes the outline under 420 — 340 at 760, 280 at 700, all 640 at 1600 (Q2.19)", plCap760.sidebar && plCap760.shell.w <= 340 && plCap760.outline.w >= 420 && plCap700.shell.w === 280 && plCap700.outline.w === 420 && plCap1600.shell.w === 640],
   ["dock: the desktop at 700 wide is the sidebar, as ever, and still persists it (Q2.18)", plD.sidebar && plD.open && plD.shell.w === 280 && plD.button?.label === "Focus sidebar" && plDeskStored === "sidebar"],
   ["dock: the pane is padded 18px on all four sides on every dock — mobile sidebar, mobile strip, the iPhone's drawer and its in-grid sidebar, the desktop's sidebar (Q11, the house rule)", [plWide, plNarrow, plPh, plPhW, plStrip, plD].every((l) => l.panePad.every((v) => v === "18px"))],
@@ -6477,7 +6472,7 @@ const shellChecks = [
   ["vw (D15.5): on an iPad page (760 wide, --pf-vw 676) the sidebar persisted 640 is capped at max(180, --pf-vw − 420) = 256, and Settings at the font's cap at --pf-vw − 32 = 644", pwPadAt676.shell?.w === 256 && pwPadAt676.settings?.maxW === "644px" && pwPadAt676.settings.w <= 644 && pwPadAt676.notice?.maxW === "416px"],
   ["vw (D15.5): the desktop sets no --pf-vw — its Settings cap and its notice's are 100vw's, as ever (1068, 416 at 1100)", pwD.pfVw === "" && pwD.settings?.maxW === "1068px" && pwD.notice?.maxW === "416px"],
   ["vh: a resize that reports a height the frame then leaves, with no resize after it, still lands — --pf-vh and the strip's cap follow the later height within the rest; the visible box's vars are kept beside it (V0)", pvLate.atResize.vh === "777px" && pvLate.after.vh === "757px" && Math.abs(parseFloat(pvLate.maxH) - 0.6 * (757 - 44)) <= 0.5 && pvLate.after.vvTop === "0px" && pvLate.after.vvH === `${pvLate.vvH}px`],
-  ["gear: mobile's Settings gear is DRAWN on its neighbours' grid — the Templates icon's box exactly and its centre line, its stroke and colour — at the default font and at ⌘+ (V5); the desktop's, since the 2026-12-19 toolbar pills, the SPARC Design System's Gear icon (no text)", [gearMobile, gearMobileBig].every((g) => g.text.length === 0 && g.svg && g.neighbour && g.svg.w === g.neighbour.w && g.svg.h === g.neighbour.h && Math.abs(g.svg.cy - g.neighbour.cy) <= 0.5 && g.svg.stroke === "1.1px" && g.svg.color === g.neighbour.color) && gearMobileBig.svg.w > gearMobile.svg.w && gearDesk.text.length === 0 && gearDesk.svg?.cls === "tb-icon tb-ico-gear"],
+  ["gear: the Settings gear is DRAWN on both platforms — the SPARC Design System's Gear, no text — and on mobile in the Templates icon's colour and on its centre line, at the default font and at ⌘+ (V5)", [gearMobile, gearMobileBig].every((g) => g.text.length === 0 && g.svg?.cls === "tb-icon tb-ico-gear" && g.neighbour && Math.abs(g.svg.cy - g.neighbour.cy) <= 0.5 && g.svg.color === g.neighbour.color) && gearMobileBig.svg.w > gearMobile.svg.w && gearDesk.text.length === 0 && gearDesk.svg?.cls === "tb-icon tb-ico-gear"],
   ["menu: a ⋯ still waiting for its rows (the store's lock held) is CANCELLED by a press on another row, a key, a scroll, or a second press on it — no menu ever appears late; the press's caret lands (M4, attack-p2-1 m7)", mPendPress.panels === 0 && !mPendPress.look.open && mPendPress.look.active.node === "mb2" && mPendKey === 0 && mPendScroll === 0 && mPendTwice === 0],
   ["menu: …untouched, it shows ONE inert \"Loading…\" row after 150ms, and the rows fill that same panel when they come (M4, m7)", JSON.stringify(mLoading?.rows) === '[["Loading…","true","unavailable"]]' && mFilled.look.open && mRowsOf(mFilled.look) === '["Zoom In","Copy","Select","Pin to Focus","Add Note","Make Project","—","Delete"]' && mFilled.same && mFilled.panels === 1],
   ["menu: …and a press elsewhere while it says \"Loading…\" closes it for good (M4)", mPendShown.panels === 1 && !mPendShown.look.open],
@@ -6680,13 +6675,13 @@ await ip.close();
 
 const zeroBorders = (v) => v && v.borders.every((w) => w === "0px") && v.outlines.every((o) => o === "none");
 const popChecks = [
-  ["popover: on mobile the indicator is there when synced — a quiet cloud", /sync-indicator-ok/.test(popIndicatorOk ?? "")],
+  ["popover: on mobile the indicator is there when synced — the ticked cloud", /sync-indicator-ok sync-cloud-successful/.test(popIndicatorOk ?? "")],
   ["popover: …the dim 'not paired' cloud on a first run, whose popover offers pairing and no Sync Now", /sync-indicator-unpaired/.test(upIndicator ?? "") && upPop.state === "Not paired" && upPop.rows.includes("Pair this device…") && !upPop.now],
   ["popover: …absent while the phase is still unknown, there once it is", !indicatorEarly.early && indicatorEarly.late],
   ["popover: a tap opens it growing down out of the indicator, the tail its first child", /popover-in-below-right/.test(popOpen?.cls ?? "") && popOpen.tailFirst],
   ["popover: no border and no outline on the panel or the tail (computed)", zeroBorders(popOpen)],
   ["popover: synced — 'Synced · just now' and the last-synced fact", popOpen?.state === "Synced · just now" && /Last synced: just now/.test(popOpen.facts ?? "")],
-  ["popover: never since launch / syncing / off (Sync Now disabled, the slashed dim cloud) / error (the red slashed cloud, 'Sync needs attention', the error) / attention (Stopped)", popStates.never.state === "Not synced yet since the app opened" && popStates.syncing.state === "Syncing…" && popStates.syncing.nowDisabled === true && popStates.off.state === "Sync is off" && popStates.off.nowDisabled === true && /sync-indicator-off/.test(popStates.off.indicator ?? "") && /sync-indicator-trouble/.test(popStates.error.indicator ?? "") && popStates.error.error === "the sync server is not answering" && popStates.error.state === "Sync needs attention" && popStates.attention.state === "Stopped"],
+  ["popover: never since launch / syncing / off (Sync Now disabled, the dim plain cloud) / error (the red crossed cloud, 'Sync needs attention', the error) / attention (Stopped)", popStates.never.state === "Not synced yet since the app opened" && popStates.syncing.state === "Syncing…" && popStates.syncing.nowDisabled === true && popStates.off.state === "Sync is off" && popStates.off.nowDisabled === true && /sync-indicator-off sync-cloud-cloud/.test(popStates.off.indicator ?? "") && /sync-indicator-trouble sync-cloud-failure/.test(popStates.error.indicator ?? "") && popStates.error.error === "the sync server is not answering" && popStates.error.state === "Sync needs attention" && popStates.attention.state === "Stopped"],
   ["popover: what is waiting to send is said", /Waiting to send 1/.test(popStates.pending.facts ?? "")],
   ["popover: Sync Now sends one sync_now", syncNowCalls === 1],
   ["popover: a hold states what it would kill and the limit, the Mac included, and the ten minutes", popHold?.state === "Held — a large delete waits for you" && /You deleted 62 nodes here, counting everything under them\./.test(popHold?.hold ?? "") && /its limit is 50/.test(popHold.hold) && /the Mac included/.test(popHold.hold) && /next 10 minutes/.test(popHold.hold)],
@@ -10798,8 +10793,8 @@ const touch = await (async () => {
     await tap(pg, c.x, c.y);
     await pg.waitForTimeout(wait);
   };
-  // Hide completed: one tap makes it active (its accent under the sticky :hover), the next one
-  // makes it plain again (--text-dim under the same :hover).
+  // Hide completed: one tap shows the crossed-out eye, the next one the eye again — its state is the icon,
+  // so the colour is the pill's #D6D6D6 under the sticky :hover either way.
   const hideBtn = '.topbar-right .bar-btn[title$="completed"]';
   await tapOn(tp, hideBtn);
   const t7Active = await colorOf(tp, hideBtn);
@@ -10816,12 +10811,13 @@ const touch = await (async () => {
       },
       { status, phase },
     );
-    await tp.waitForTimeout(150);
+    await tp.waitForTimeout(300); // past the pill's 200 ms colour fade
     return tp.evaluate(() => { const el = document.querySelector(".topbar .sync-indicator"); return el ? { cls: el.className, c: getComputedStyle(el).color, hover: el.matches(":hover") } : null; });
   };
   const t7Trouble = await syncAs({ configured: true, failures: 2, error: "qa" });
-  const t7Ok = await syncAs({ configured: true });
+  const t7Ok = await syncAs({ configured: true, lastSyncedAt: Date.now() });
   const t7Off = await syncAs({ configured: false });
+  const t7Kept = await syncAs({ configured: true, lastSyncedAt: Date.now(), conflicts: 1 });
   const t7Unpaired = await syncAs({ configured: false }, "unconfigured");
   await syncAs({ configured: false }, "joined");
   await tapOn(tp, ".vrow .add-child-row .add-child-btn");
@@ -10862,10 +10858,11 @@ const touch = await (async () => {
   await tq.waitForTimeout(300);
   const t7Grip = await tq.evaluate(() => { const g = document.querySelector(".focus-resize-handle"); return { bg: getComputedStyle(g).backgroundImage, hover: g.matches(":hover"), finger: "finger" in document.documentElement.dataset }; });
   const restStage = "rgba(255, 255, 255, 0.45)";
-  log.t7 = { faint, dim, accent, t7Rest, t7AfterTap, t7Home, t7Active, t7Trouble, t7Ok, t7Off, t7Unpaired, t7Add, t7AddCalls, tqStages, tqStage, t7Stage, t7Lit, t7Grip };
+  log.t7 = { faint, dim, accent, t7Rest, t7AfterTap, t7Home, t7Active, t7Trouble, t7Ok, t7Kept, t7Off, t7Unpaired, t7Add, t7AddCalls, tqStages, tqStage, t7Stage, t7Lit, t7Grip };
   checks.push(["touch T7: every chevron shows at rest (opacity 1, --text-faint), and still after a tap on its row", t7Rest.length >= 3 && t7Rest.every((c) => c.o === 1 && c.c === faint) && t7AfterTap.length === t7Rest.length && t7AfterTap.every((c) => c.o === 1 && c.c === faint)]);
-  checks.push(["touch T7: …under a finger's sticky :hover a TopBar button stays --text-dim and an active one keeps its accent (Hide completed, tapped on and off)", t7Home?.hover && t7Home.c === dim && t7Active?.hover && t7Active.c === accent]);
-  checks.push(["touch T7: …the sync indicator stays #ff8f8f for trouble and --text-dim for ok, off and unpaired", t7Trouble?.hover && /sync-indicator-trouble/.test(t7Trouble.cls) && t7Trouble.c === "rgb(255, 143, 143)" && /sync-indicator-ok/.test(t7Ok?.cls) && t7Ok.c === dim && /sync-indicator-off/.test(t7Off?.cls) && t7Off.c === dim && /sync-indicator-unpaired/.test(t7Unpaired?.cls) && t7Unpaired.c === dim]);
+  checks.push(["touch T7: …under a finger's sticky :hover a TopBar button keeps its pill's #D6D6D6, active or not (Hide completed, tapped on and off)", t7Home?.hover && t7Home.c === "rgb(214, 214, 214)" && t7Active?.hover && t7Active.c === "rgb(214, 214, 214)"]);
+  const t7Cloud = (x, variant, cloud, c) => !!x?.hover && x.cls.includes(`sync-indicator-${variant} sync-cloud-${cloud}`) && x.c === c;
+  checks.push([`touch T7: …the sync indicator keeps each state's own colour — #ff8f8f crossed for trouble, #D6D6D6 ticked for ok, #FF9300 for kept text, white at 0.4 and plain for off and unpaired (${[t7Trouble, t7Ok, t7Kept, t7Off, t7Unpaired].map((x) => x?.c).join(", ")})`, t7Cloud(t7Trouble, "trouble", "failure", "rgb(255, 143, 143)") && t7Cloud(t7Ok, "ok", "successful", "rgb(214, 214, 214)") && t7Cloud(t7Kept, "ok", "warning", "rgb(255, 147, 0)") && t7Cloud(t7Off, "off", "cloud", "rgba(255, 255, 255, 0.4)") && t7Cloud(t7Unpaired, "unpaired", "cloud", "rgba(255, 255, 255, 0.4)")]);
   checks.push(["touch T7: …the add-child + stays at its rest look (opacity 0.6, --text-faint)", !!t7Add && t7Add.o === 0.6 && t7Add.c === faint]);
   checks.push(["touch T7: …on the focus pane the grip shows no hover gradient, a stage segment keeps its rest colour and the lit one its own (--text)", t7Grip.hover && t7Grip.finger && t7Grip.bg === "none" && !!t7Stage && t7Stage.hover && !t7Stage.current && t7Stage.c === restStage && !!t7Lit && t7Lit.hover && t7Lit.current && t7Lit.c === textC]);
   await tq.close();
@@ -11843,7 +11840,8 @@ const touch = await (async () => {
   const CLUSTER_CELL = (extraR) => `({ l: r.left, t: ${ROW}.top, r: r.right + ${extraR}, b: ${ROW}.bottom })`;
   // A chevron's cell (gate 4's G4-3): its slot and the room after it, to the +'s slot.
   const CHEV_CELL = `({ l: r.left, t: ${ROW}.top, r: el.closest(".trailing-cluster").querySelector(".row-action-add").getBoundingClientRect().left, b: ${ROW}.bottom })`;
-  const BAR_BTN_CELL = `(() => { const s = el.closest(".topbar").getBoundingClientRect(); return { l: r.left - 2, t: s.top, r: r.right + 2, b: s.bottom }; })()`;
+  // The buttons tile their pill; its first and last reach 4 px out of its ends.
+  const BAR_BTN_CELL = `(() => { const s = el.closest(".topbar").getBoundingClientRect(); const k = el.parentElement; return { l: r.left - (el === k.firstElementChild ? 4 : 0), t: s.top, r: r.right + (el === k.lastElementChild ? 4 : 0), b: s.bottom }; })()`;
   const LEAD = `el.closest(".focus-lead").getBoundingClientRect()`;
   const HANDLE_CELL = `({ l: el.closest(".focus-pane").getBoundingClientRect().left, t: ${LEAD}.top - 12, r: r.right + 4.5, b: ${LEAD}.bottom + 12 })`;
   const DISC_CELL = `({ l: r.left - 4.5, t: ${LEAD}.top - 12, r: el.closest(".focus-row").querySelector(".focus-body").getBoundingClientRect().left, b: ${LEAD}.bottom + 12 })`;
@@ -11892,7 +11890,7 @@ const touch = await (async () => {
   const outlineOk = (o) => ["glyph0", "glyph2", "bar", "addChild", "bottomAdd", "chevron", "add", "zoom", "menu"].every((k) => o[k]?.has && cellOk(o[k]));
   checks.push(["touch T40: in finger mode every outline control's cell is where design-p11's table puts it (± 0.5) — the glyph at depth 0 and 2, a prompt's bar, both add-child +s, a chevron (to the +'s slot since gate 4's G4-3), the focused row's + / zoom / ⋯ — a hit just inside each corner and at the ink centre is the control, just outside each edge is not", outlineOk(t40Tp)]);
   checks.push(["touch T40: …the same on the folio once a finger has stamped it", t40Fp.stamped && outlineOk(t40Fp)]);
-  checks.push(["touch T40: …and each TopBar button (‹ › ⌂ and the right group) takes the strip's 44 px and half of each 4 px gap", t40Tp.bar_btns.length >= 7 && t40Tp.bar_btns.every((c) => c?.has && cellOk(c))]);
+  checks.push(["touch T40: …and each TopBar button (‹ › ⌂ and the right group) takes the strip's 44 px, tiling its pill, the pill's two ends 4 px more", t40Tp.bar_btns.length >= 7 && t40Tp.bar_btns.every((c) => c?.has && cellOk(c))]);
   checks.push(["touch T40: …on the focus pane a handle and a disc take their row's padding (the handle the pane's padding on its left, the two meeting at their midpoint), and a stage segment's cell is its own box", ["handle0", "handle3", "disc0", "disc3"].every((k) => t40Pq[k]?.has && cellOk(t40Pq[k])) && ["stageTop", "stageBottom"].every((k) => t40Pq[k] && !t40Pq[k].has && cellOk(t40Pq[k]))]);
 
   // T41 — no cell crosses a row: a vertical scan down the glyph column and down the focused row's ⋯
@@ -13450,8 +13448,8 @@ const kbd = await (async () => {
   // sync state, as "sync".
   const U1_DESKTOP = ["Back", "Forward", "Home", "Focus sidebar", "Hide completed", "Templates", "Settings"];
   // C5 (12.5): the mobile strip gains exactly Undo and Redo, first in its right group; the
-  // desktop's is C1's, unchanged but for Home, drawn at the root since the 2026-12-19 toolbar pills.
-  const U1_MOBILE = ["Back", "Forward", "Undo", "Redo", "Focus pane", "Hide completed", "Templates", "sync", "Settings"];
+  // desktop's is C1's, unchanged but for Home, drawn at the root on both since the 2026-12-19 toolbar pills.
+  const U1_MOBILE = ["Back", "Forward", "Home", "Undo", "Redo", "Focus pane", "Hide completed", "Templates", "sync", "Settings"];
   const barButtons = (pg) =>
     pg.evaluate(() =>
       [...document.querySelectorAll(".topbar button")]
@@ -15176,9 +15174,9 @@ const kbd = await (async () => {
         if (!b) return null;
         const r = b.getBoundingClientRect();
         const cs = getComputedStyle(b);
-        return { aria: b.getAttribute("aria-disabled"), disabledAttr: b.hasAttribute("disabled"), keeps: b.hasAttribute("data-keeps-selection"), display: cs.display, opacity: cs.opacity, x: r.left + r.width / 2, y: r.top + r.height / 2, w: r.width, h: r.height };
+        return { aria: b.getAttribute("aria-disabled"), disabledAttr: b.hasAttribute("disabled"), keeps: b.hasAttribute("data-keeps-selection"), display: cs.display, opacity: cs.opacity, color: cs.color, x: r.left + r.width / 2, y: r.top + r.height / 2, w: r.width, h: r.height };
       };
-      const first = document.querySelector(".topbar-right")?.firstElementChild;
+      const first = document.querySelector(".topbar-right .bar-btn");
       return { undo: look(get("Undo")), redo: look(get("Redo")), first: first?.getAttribute("aria-label") ?? null };
     });
   const tapTop = async (pg, label) => {
@@ -15193,7 +15191,7 @@ const kbd = await (async () => {
   const pu2 = await p12Page();
   const u2 = { first: await topUndo(pu2) };
   await history(pu2, false, false);
-  await settle(pu2, 40);
+  await settle(pu2, 300); // past the 200 ms colour fade
   u2.none = await topUndo(pu2);
   await history(pu2, true, true);
   await settle(pu2, 40);
@@ -15203,7 +15201,7 @@ const kbd = await (async () => {
   u2.undoOnly = await topUndo(pu2);
   await pu2.close();
   log.u2 = u2;
-  checks.push(["22d U2: the TopBar's Undo and Redo lead its right group; aria-disabled with nothing to undo or redo, live with both, each following its own flag — never the `disabled` attribute", u2.first.first === "Undo" && u2.none.undo?.aria === "true" && u2.none.redo?.aria === "true" && u2.none.undo.opacity === "0.3" && u2.both.undo?.aria === null && u2.both.redo?.aria === null && u2.undoOnly.undo?.aria === null && u2.undoOnly.redo?.aria === "true" && [u2.none, u2.both].every((l) => !l.undo.disabledAttr && !l.redo.disabledAttr)]);
+  checks.push(["22d U2: the TopBar's Undo and Redo lead its right group; aria-disabled with nothing to undo or redo, live with both, each following its own flag — never the `disabled` attribute", u2.first.first === "Undo" && u2.none.undo?.aria === "true" && u2.none.redo?.aria === "true" && u2.none.undo.opacity === "1" && u2.none.undo.color === "rgba(255, 255, 255, 0.2)" && u2.both.undo?.aria === null && u2.both.redo?.aria === null && u2.undoOnly.undo?.aria === null && u2.undoOnly.redo?.aria === "true" && [u2.none, u2.both].every((l) => !l.undo.disabledAttr && !l.redo.disabledAttr)]);
 
   // U3 / U6: with a row being edited (the soft keyboard up), a trusted finger tap on Undo sends ONE
   // undo and leaves the editor focused, the same row in focus; Redo sends redo; and an inert Redo
@@ -15277,8 +15275,8 @@ const kbd = await (async () => {
   checks.push(["22d U4: behind an ask the point at Undo and Redo is the ask's scrim, and the buttons' own clicks send no undo or redo", u4.ask.undo.atAsk && !u4.ask.undo.onIt && u4.ask.redo.atAsk && !u4.ask.calls.some((c) => c.cmd === "undo" || c.cmd === "redo")]);
   checks.push(["22d U4: with the template sheet open its backdrop covers Undo and Redo, and their clicks send no undo or redo", u4.sheet.undo.atSheet && !u4.sheet.undo.onIt && u4.sheet.redo.atSheet && !u4.sheet.calls.some((c) => c.cmd === "undo" || c.cmd === "redo")]);
 
-  // U5: the drawn glyphs sit on the strip's line — each the Templates icon's box size and its centre
-  // line within 0.5 px (the gear's check), at the default font and at ⌘+ ×4.
+  // U5: the SPARC Design System's Undo and Redo, at their own boxes (0.611em square, 0.605 × 0.534em of the
+  // pill's font) on the Templates icon's centre line within 0.5 px, at the default font and a larger one.
   const glyphLine = (pg) =>
     pg.evaluate(() => {
       const box = (el) => {
@@ -15288,8 +15286,8 @@ const kbd = await (async () => {
       };
       const svg = (l) => document.querySelector(`.topbar .bar-btn[aria-label="${l}"] svg`);
       const btn = (l) => document.querySelector(`.topbar .bar-btn[aria-label="${l}"]`);
-      const path = svg("Undo")?.querySelector("path");
-      return { undo: box(svg("Undo")), redo: box(svg("Redo")), tpl: box(svg("Templates")), undoBtn: box(btn("Undo")), redoBtn: box(btn("Redo")), stroke: path ? getComputedStyle(path).strokeWidth : null };
+      const em = parseFloat(getComputedStyle(document.querySelector(".topbar-right .tb-pill")).fontSize);
+      return { undo: box(svg("Undo")), redo: box(svg("Redo")), tpl: box(svg("Templates")), undoBtn: box(btn("Undo")), redoBtn: box(btn("Redo")), em, cls: [svg("Undo")?.getAttribute("class"), svg("Redo")?.getAttribute("class")] };
     });
   const pu5 = await p12Page();
   const u5 = { rest: await glyphLine(pu5) };
@@ -15298,12 +15296,13 @@ const kbd = await (async () => {
   u5.big = await glyphLine(pu5);
   await pu5.close();
   log.u5 = u5;
-  const onLine = (g) => ["undo", "redo"].every((k) => !!g[k] && !!g[`${k}Btn`] && g[k].w === g.tpl.w && g[k].h === g.tpl.h && Math.abs(g[k].cy - g.tpl.cy) <= 0.5 && Math.abs(g[k].cx - g[`${k}Btn`].cx) <= 0.5 && Math.abs(g[k].cy - g[`${k}Btn`].cy) <= 0.5);
-  checks.push(["22d U5: Undo's and Redo's glyphs are the Templates icon's box and centre line within 0.5 px, centred in their buttons, on the 1.1 stroke — at the default font and a larger one", onLine(u5.rest) && onLine(u5.big) && u5.big.undo?.w > u5.rest.undo?.w && u5.rest.stroke === "1.1px"]);
+  const U5_BOX = { undo: [0.611, 0.611], redo: [0.605, 0.534] };
+  const onLine = (g) => ["undo", "redo"].every((k) => !!g[k] && !!g[`${k}Btn`] && Math.abs(g[k].w - U5_BOX[k][0] * g.em) <= 0.1 && Math.abs(g[k].h - U5_BOX[k][1] * g.em) <= 0.1 && Math.abs(g[k].cy - g.tpl.cy) <= 0.5 && Math.abs(g[k].cy - g[`${k}Btn`].cy) <= 0.5);
+  checks.push(["22d U5: Undo and Redo are the SPARC Design System's icons at their own sizes, on the Templates icon's centre line and their buttons' within 0.5 px — at the default font and a larger one", onLine(u5.rest) && onLine(u5.big) && u5.big.undo?.w > u5.rest.undo?.w && same(u5.rest.cls, ["tb-icon tb-ico-undo", "tb-icon tb-ico-redo"])]);
 
   // U5b (review R1): the INK, not the box — Ryan reads the ink. In the TopBar, Undo's and Redo's
-  // ink centres sit on the Templates and Focus icons' within 0.4 px, at the default font and a
-  // larger one (drawn on the box's centre they sat 0.75 and 1 px low); in the keyboard toolbar their
+  // ink centres sit on the Templates and Focus icons' within 0.2 px, at the default font and a
+  // larger one (the assets' ink is high in its box: untranslated, Undo sat 0.21 px high); in the keyboard toolbar their
   // ink centres sit within 0.4 px of the middle of Indent's and Complete's (they sat 1.25 px low).
   // Read from a screenshot at DPR 2 (a centre moves in 0.25 px steps): ink is luminance 40 over the
   // button's own median (its fill).
@@ -15336,8 +15335,14 @@ const kbd = await (async () => {
     return { y, x, dy: y - (r.y + r.h / 2), dx: x - (r.x + r.w / 2), inkH: (bottom + 1 - top) / dpr };
   };
   const topInk = async (pg) => {
+    // The pill's icons are FILLED shapes, so their own boxes are the ink, exactly; a screenshot reads it in
+    // steps of 0.25 px and called two icons 0.012 px apart half a pixel off.
     const out = {};
-    for (const l of ["Undo", "Redo", "Templates", "Focus pane"]) out[l] = await inkMid(pg, `.topbar .bar-btn[aria-label="${l}"]`);
+    for (const l of ["Undo", "Redo", "Templates", "Focus pane"])
+      out[l] = await pg.evaluate((l) => {
+        const sh = [...document.querySelectorAll(`.topbar .bar-btn[aria-label="${l}"] svg path`)].map((n) => n.getBoundingClientRect());
+        return sh.length ? { y: (Math.min(...sh.map((r) => r.top)) + Math.max(...sh.map((r) => r.bottom))) / 2 } : null;
+      }, l);
     return out;
   };
   const pu5b = await p12Page();
@@ -15354,8 +15359,8 @@ const kbd = await (async () => {
   for (const a of ["indent", "complete", "undo", "redo"]) u5b.bar[a] = await inkMid(pu5b, `.kb-bar [data-kb-action="${a}"]`);
   await pu5b.close();
   log.u5b = u5b;
-  const inkLine = (g) => ["Undo", "Redo"].every((k) => !!g[k] && !!g.Templates && !!g["Focus pane"] && Math.abs(g[k].y - g.Templates.y) <= 0.4 && Math.abs(g[k].y - g["Focus pane"].y) <= 0.4);
-  checks.push(["22d U5b (review R1): Undo's and Redo's INK centres sit on the Templates and Focus icons' within 0.4 px in the TopBar — at the default font and a larger one", inkLine(u5b.rest) && inkLine(u5b.big)]);
+  const inkLine = (g) => ["Undo", "Redo"].every((k) => !!g[k] && !!g.Templates && !!g["Focus pane"] && Math.abs(g[k].y - g.Templates.y) <= 0.2 && Math.abs(g[k].y - g["Focus pane"].y) <= 0.2);
+  checks.push(["22d U5b (review R1): Undo's and Redo's INK centres sit on the Templates and Focus icons' within 0.2 px in the TopBar — at the default font and a larger one", inkLine(u5b.rest) && inkLine(u5b.big)]);
   const barMid = u5b.bar.indent && u5b.bar.complete ? (u5b.bar.indent.y + u5b.bar.complete.y) / 2 : null;
   checks.push(["22d U5b (review R1): in the keyboard toolbar Undo's and Redo's INK centres sit within 0.4 px of Indent's and Complete's", barMid !== null && ["undo", "redo"].every((a) => !!u5b.bar[a] && Math.abs(u5b.bar[a].y - barMid) <= 0.4)]);
 
@@ -16755,13 +16760,21 @@ const iphone = await (async () => {
       return id ?? null;
     });
   const topbarScale = (font) => Math.min(Math.max(font / 14, 1), 1.8);
-  /** The TopBar's cap by the window (design-p13 §4.1.1, D13.2), re-derived here from the spec's own
-   * constants — 1.625em buttons, 4 px inside a group, 8 px between the strip's three parts, 14 px on
-   * the right and max(14, the window controls) on the left — never read from the app. */
-  const qaTopbarFit = (font, w, n, wcLeft) => {
+  /** The TopBar's cap by the window (design-p13 §4.1.1, D13.2), re-derived here from the mockup's own
+   * numbers, never read from the app: 14 px on the right, max(14, the window controls) on the left and
+   * 8 px between the strip's three parts, round the two pills — in em of the pills' font, 1.35 of the
+   * strip's from 420 px of window and 1.18 below — the left one 3.516 (‹ › ⌂), the right one by the
+   * buttons it holds: `n` in all, Undo and Redo (with their rule) where the window shows them, the sync
+   * indicator always, Play where an 11th says so. */
+  const qaTopbarFit = (font, w, n, wcLeft, phone) => {
     const s = topbarScale(font);
-    const avail = w - (Math.max(14, wcLeft) + 14 + 2 * 8 + 4 * Math.max(0, n - 2));
-    return avail > 0 ? Math.min(s, avail / (n * 1.625 * 16)) : s;
+    const undo = phone || w >= 420;
+    const play = n === (undo ? 11 : 9);
+    const ends = 0.33 * 2;
+    const right = ends + (undo ? 0.611 + 0.9 + 0.605 + 0.9 + 0.92 : 0) + (play ? 0.44 + 1.04 : 0) + 0.55 + 1.04 + 0.7 + 1.04 + 0.45 + 0.52 + 0.42 + 1.016 + 0.28 + 0.52 + 0.506;
+    const em = (3.516 + right) * (w >= 420 ? 1.35 : 1.18);
+    const avail = w - (Math.max(14, wcLeft) + 14 + 2 * 8);
+    return avail > 0 ? Math.min(s, avail / (em * 16)) : s;
   };
   /** A desktop page (section 16's shape) at a size. */
   const deskPage = async ({ w, h }, snapshot = TB_SNAPSHOT, init = () => {}) => {
@@ -16851,10 +16864,10 @@ const iphone = await (async () => {
 
   // I9 (guard, desktop): the strip rides the font alone — 16 × topbarScale(font) at 14, 20 and 40 in
   // a 600 px desktop page, with no data-fit-n; and 28.8 px drilled at 40 in a 480 × 760 one (the Mac's
-  // minWidth) with the dock switcher and the sync indicator on (9 buttons, asserted — else FAIL "not
-  // staged"): a leaked fit needs 493.2 px there and would give 27.9 px. With the default 7 buttons it
-  // binds only below 391.6 px, under the Mac's 480 px minimum, so it would be invisible there (the
-  // final review: this clause, as first staged, could not fail under M13.3).
+  // minWidth) with Play, the dock switcher and the sync indicator on (10 buttons, asserted — else FAIL "not
+  // staged"): a leaked fit there would give about 25 px. With the default 7 buttons it would not bind at
+  // the Mac's 480 px minimum, so it would be invisible there (the final review: this clause, as first
+  // staged, could not fail under M13.3).
   const i9 = [];
   {
     const pg = await deskPage({ w: 600, h: 760 });
@@ -16863,10 +16876,10 @@ const iphone = await (async () => {
       i9.push({ font, ...(await pg.evaluate(() => { const t = document.querySelector(".topbar"); return { fs: parseFloat(getComputedStyle(t).fontSize), fitN: t.getAttribute("data-fit-n") }; })) });
     }
     await pg.close();
-    // The main fixture: its first roots have children to drill into (TB_SNAPSHOT's have none). The
-    // dock switcher and one kept conflict (the Mac's amber-dot indicator, from a `sync://status`) bring
-    // the strip to 9 buttons.
-    const p2 = await deskPage({ w: 480, h: 760 }, SNAPSHOT, () => {
+    // The main fixture: its first roots have children to drill into (TB_SNAPSHOT's have none). A
+    // counting project (Play), the dock switcher and one kept conflict (the Mac's indicator, from a
+    // `sync://status`) bring the strip to 10 buttons.
+    const p2 = await deskPage({ w: 480, h: 760 }, { ...SNAPSHOT, nodes: inPhase(NODES, ["n4"], "i9") }, () => {
       localStorage.setItem("pf.focusDockSwitcher", "1");
       window.__PF_QA_CONFLICTS = [{ id: 20, record: "node", recordId: "n1", cause: "replaced", lostText: "x", lostNote: "", lostAt: 1, wonText: "y", wonAt: 2, capturedAt: 1700000000000 }];
     });
@@ -16880,7 +16893,7 @@ const iphone = await (async () => {
     await p2.close();
   }
   log.i9 = i9;
-  checks.push([`24 I9 (guard, desktop): the TopBar's font-size is 16 × topbarScale(font) at 14, 20 and 40 in a 600 px desktop page, with no data-fit-n; 28.8 px drilled at 40 in a 480 × 760 one with 9 buttons, where a leaked fit would give 27.9 (${i9[3] ? `${i9[3].buttons} buttons${i9[3].buttons === 9 ? "" : ", NOT STAGED"}, ${r1(i9[3].fs)} px` : "?"})`, i9.length === 4 && i9.slice(0, 3).every((x) => Math.abs(x.fs - 16 * topbarScale(x.font)) <= 0.05 && x.fitN === null) && !!i9[3].drilled && i9[3].buttons === 9 && Math.abs(i9[3].fs - 28.8) <= 0.05 && i9[3].fitN === null]);
+  checks.push([`24 I9 (guard, desktop): the TopBar's font-size is 16 × topbarScale(font) at 14, 20 and 40 in a 600 px desktop page, with no data-fit-n; 28.8 px drilled at 40 in a 480 × 760 one with 10 buttons, where a leaked fit would give about 25 (${i9[3] ? `${i9[3].buttons} buttons${i9[3].buttons === 10 ? "" : ", NOT STAGED"}, ${r1(i9[3].fs)} px` : "?"})`, i9.length === 4 && i9.slice(0, 3).every((x) => Math.abs(x.fs - 16 * topbarScale(x.font)) <= 0.05 && x.fitN === null) && !!i9[3].drilled && i9[3].buttons === 10 && Math.abs(i9[3].fs - 28.8) <= 0.05 && i9[3].fitN === null]);
 
   // I18 (guard, iPad): on the pad idiom at 375 × 812 and 1024 × 1366, Settings and the template sheet
   // have C1's rects, padding and colours, and the template sheet's hint is visible.
@@ -17113,7 +17126,7 @@ const iphone = await (async () => {
     await pg.close();
   }
   log.i38 = i38;
-  const i38Top = ["TopBar", "DockGlyph", "TemplatesGlyph", "GearGlyph", "UndoRedo", "DrillTitle"].filter((k) => (i38.counts[k] ?? 0) > 0);
+  const i38Top = ["TopBar", "DockGlyph", "IconPrompt", "IconGear", "IconHome", "UndoRedo", "DrillTitle"].filter((k) => (i38.counts[k] ?? 0) > 0);
   checks.push([`24 I38 (guard, desktop): five sync statuses that change nothing the strip shows re-render SyncIndicator (${i38.counts.SyncIndicator ?? 0}×) and no TopBar or glyph in it (${i38Top.length ? i38Top.map((k) => `${k} ${i38.counts[k]}×`).join(", ") : "none"})`, (i38.counts.SyncIndicator ?? 0) >= 5 && i38Top.length === 0 && i38.indicator === 0]);
 
   // ---- 24 · 13.2 (C2): the settle at portrait sizes, and Phase 12's keyboard at the phone's heights.
@@ -17125,11 +17138,11 @@ const iphone = await (async () => {
   // pad idiom across a window resize (1024 → 600 → 1024 wide) — `--pf-vh` is the page's height and
   // the TopBar's computed font-size is the strip's own answer for that font and width, at fonts 14 and
   // 40; on the pad an open ⋯ menu is closed by each resize (Phase 2's rule). The strip's answer is
-  // the window's cap on it (C3, D13.2): `16 × topbarFitScale(topbarScale(font), innerWidth, data-fit-n,
+  // the window's cap on it (C3, D13.2): `16 × topbarFitScale(topbarScale(font), innerWidth, the pills' em,
   // max(14, wcLeft))`, derived here by `qaTopbarFit` from the spec's constants, never read from the
   // app — so M13.1 fails I3 — and the strip must carry `data-fit-n` (a mobile page). C4 adds the
   // phone's clause that an open template sheet still fills the page (D13.5).
-  const i3Strip = (font, w, fitN, wcLeft) => (fitN === null ? NaN : 16 * qaTopbarFit(font, w, fitN, wcLeft));
+  const i3Strip = (font, w, fitN, wcLeft, phone) => (fitN === null ? NaN : 16 * qaTopbarFit(font, w, fitN, wcLeft, phone));
   const i3Settle = async (pg) => {
     await pg.waitForTimeout(150);
     await frames(pg);
@@ -17176,8 +17189,8 @@ const iphone = await (async () => {
     await pg.close();
   }
   log.i3 = i3;
-  const i3Ok = (x) => Math.abs(x.vh - x.ih) <= 1 && Math.abs(x.fs - i3Strip(x.font, x.iw, x.fitN, x.wcLeft)) <= 0.1;
-  checks.push([`24 I3: one settle after a resize on an isMobile page — the phone ${AIR.w}×${AIR.h} → ${SE.w}×${SE.h} → ${AIR.w}×${AIR.h}, the pad 1024 → 600 → 1024 wide, fonts 14 and 40 — --pf-vh is the page's height and the TopBar's font-size 16 × topbarFitScale(topbarScale(font), innerWidth, data-fit-n, max(14, wcLeft)) (±0.1 px)`, i3.length === 8 && i3.every((x) => x.iw === Number(x.to.split("x")[0]) && i3Ok(x))]);
+  const i3Ok = (x) => Math.abs(x.vh - x.ih) <= 1 && Math.abs(x.fs - i3Strip(x.font, x.iw, x.fitN, x.wcLeft, x.page === "phone")) <= 0.1;
+  checks.push([`24 I3: one settle after a resize on an isMobile page — the phone ${AIR.w}×${AIR.h} → ${SE.w}×${SE.h} → ${AIR.w}×${AIR.h}, the pad 1024 → 600 → 1024 wide, fonts 14 and 40 — --pf-vh is the page's height and the TopBar's font-size 16 × topbarFitScale(topbarScale(font), innerWidth, what its pills need, max(14, wcLeft)) (±0.1 px)`, i3.length === 8 && i3.every((x) => x.iw === Number(x.to.split("x")[0]) && i3Ok(x))]);
   checks.push(["24 I3: on the pad an open ⋯ menu (asserted open before each resize) is closed by the resize (Phase 2's rule)", i3.filter((x) => x.page === "pad").length === 4 && i3.filter((x) => x.page === "pad").every((x) => x.opened && !x.menu)]);
 
   // I29 and I30 stage Phase 12's REAL bar with its own emulation (section 22's `kbShow`: the page
@@ -17353,6 +17366,10 @@ const iphone = await (async () => {
         sw: document.documentElement.scrollWidth,
         fs: parseFloat(getComputedStyle(t).fontSize),
         fitN: fitN === null ? null : Number(fitN),
+        fitEm: Number(t.getAttribute("data-fit-em")),
+        pillsEm: [...t.querySelectorAll(".tb-pill")].reduce((sum, p) => sum + p.getBoundingClientRect().width, 0) / parseFloat(getComputedStyle(t).fontSize),
+        pillEm: parseFloat(getComputedStyle(t.querySelector(".tb-pill")).fontSize),
+        pillH: [...t.querySelectorAll(".tb-pill")].map((p) => p.getBoundingClientRect().height),
         wcLeft: parseFloat(document.documentElement.style.getPropertyValue("--pf-wc-left")) || 0,
         btns: [...t.querySelectorAll(".bar-btn")].map((b) => {
           const r = b.getBoundingClientRect();
@@ -17375,9 +17392,11 @@ const iphone = await (async () => {
 
   // I5: at every phone page × fonts 14 / 20 / 40 × drilled / undrilled, once the sync indicator has
   // rendered (waited for, and asserted counted): every `.topbar .bar-btn` lies within [0, innerWidth],
-  // the page has no sideways scroll, and `data-fit-n` equals the `.bar-btn`s rendered.
-  // I6 (read on the same pages): at font 14 the strip's font-size is 16 px and every button 26 × 24 —
-  // the cap leaves the default look alone, drilled too (M13.4's 48 px for the title would shrink it).
+  // the page has no sideways scroll, `data-fit-n` equals the `.bar-btn`s rendered and `data-fit-em` the
+  // two pills' drawn width (within 0.05 em: the fit's model is what the strip really needs).
+  // I6 (read on the same pages): at font 14 the strip's font-size is 16 px, the pills' 1.35 of it (1.18
+  // under 420 px) and every button the pill's height — the cap leaves the default look alone, drilled too
+  // (M13.4's 48 px for the title would shrink it).
   const i5 = [];
   for (const size of PHONE_PAGES) {
     const pg = await phonePage(SNAPSHOT, size);
@@ -17395,9 +17414,9 @@ const iphone = await (async () => {
   }
   log.i5 = i5.map(({ btns, ...x }) => ({ ...x, n: btns.length, right: btns.length ? Math.max(...btns.map((b) => b.r)) : null }));
   const i5In = (x) => x.btns.length > 0 && x.btns.every((b) => b.l >= -0.5 && b.r <= x.iw + 0.5);
-  checks.push([`24 I5: at every phone page × fonts 14 / 20 / 40 × drilled / undrilled (the sync indicator rendered), every TopBar button lies within the window, no sideways scroll, and data-fit-n equals the buttons rendered`, i5.length === PHONE_PAGES.length * 6 && i5.every((x) => x.sync && i5In(x) && x.sw === x.iw && x.fitN === x.btns.length)]);
+  checks.push([`24 I5: at every phone page × fonts 14 / 20 / 40 × drilled / undrilled (the sync indicator rendered), every TopBar button lies within the window, no sideways scroll, data-fit-n equals the buttons rendered and data-fit-em the pills' drawn width (±0.05 em, worst ${Math.max(...i5.map((x) => Math.abs(x.fitEm - x.pillsEm))).toFixed(3)})`, i5.length === PHONE_PAGES.length * 6 && i5.every((x) => x.sync && i5In(x) && x.sw === x.iw && x.fitN === x.btns.length && Math.abs(x.fitEm - x.pillsEm) <= 0.05)]);
   const i6 = i5.filter((x) => x.font === 14);
-  checks.push([`24 I6: at font 14 on every phone page (375 among them), drilled and not, the strip's font-size is 16 px and every button 26 × 24 — the cap leaves the default look alone`, i6.length === PHONE_PAGES.length * 2 && PHONE_PAGES.some((p) => p.w === 375) && i6.every((x) => Math.abs(x.fs - 16) <= 0.05 && x.btns.every((b) => Math.abs(b.w - 26) <= 0.05 && Math.abs(b.h - 24) <= 0.05))]);
+  checks.push([`24 I6: at font 14 on every phone page (375 among them), drilled and not, the strip's font-size is 16 px, the pills' 21.6 px (18.9 under 420 px of page) and every button as tall as its pill — the cap leaves the default look alone`, i6.length === PHONE_PAGES.length * 2 && PHONE_PAGES.some((p) => p.w === 375) && i6.every((x) => Math.abs(x.fs - 16) <= 0.05 && Math.abs(x.pillEm - 16 * (x.iw >= 420 ? 1.35 : 1.18)) <= 0.05 && x.pillH.every((h) => Math.abs(h - 0.854 * x.pillEm) <= 0.1) && x.btns.every((b) => Math.abs(b.h - x.pillH[0]) <= 0.1))]);
 
   // I7: on the phone Undo and Redo are present at 375, 390 and 402 px (D13.3); on the pad idiom they
   // are ABSENT at 375 × 812 and present at 420 wide — Phase 12's 420 px rule kept, decided in JS now.
@@ -17453,12 +17472,12 @@ const iphone = await (async () => {
   log.i8 = i8;
   checks.push([`24 I8: at the font's cap at ${SE.w} and ${AIR.w} px the sync popover lies within [8, innerWidth − 8] (${i8.map((x) => `${x.l}–${x.r} of ${x.iw}`).join(", ")})`, i8.length === 2 && i8.every((x) => x.open && x.l >= 8 - 0.5 && x.r <= x.iw - 8 + 0.5)]);
 
-  // I3b (platform M3): a late width with no event — qa's `--pf-vh` method. At font 40 on the Air's page
-  // a `resize` is dispatched, then `innerWidth` is redefined to the settled value (375) in the same
+  // I3b (platform M3): a late width with no event — qa's `--pf-vh` method. At font 40 on a 402 px page
+  // (both widths under 420, where the pills' size steps and the strip's answer would nearly meet) a `resize` is dispatched, then `innerWidth` is redefined to the settled value (375) in the same
   // task with no event after it; one settle later the strip's font-size follows the SETTLED width.
   let i3b = null;
   {
-    const pg = await phonePage(SNAPSHOT, AIR);
+    const pg = await phonePage(SNAPSHOT, { w: 402, h: 778 });
     await setFont(pg, 40);
     await tbSettled(pg);
     const before = await i3Read(pg);
@@ -17472,10 +17491,10 @@ const iphone = await (async () => {
     const after = await i3Read(pg);
     await pg.evaluate(() => delete window.innerWidth);
     await pg.close();
-    i3b = { before, after, want420: before.fitN === null ? null : 16 * qaTopbarFit(40, AIR.w, before.fitN, before.wcLeft), want375: after.fitN === null ? null : 16 * qaTopbarFit(40, 375, after.fitN, after.wcLeft) };
+    i3b = { before, after, want402: before.fitN === null ? null : 16 * qaTopbarFit(40, 402, before.fitN, before.wcLeft, true), want375: after.fitN === null ? null : 16 * qaTopbarFit(40, 375, after.fitN, after.wcLeft, true) };
   }
   log.i3b = i3b;
-  checks.push([`24 I3b: a late width with no event after it — at font 40 the strip's font-size follows the settled width (${AIR.w} → 375: ${r1(i3b.before.fs)} → ${r1(i3b.after.fs)} px, want ${i3b.want420 === null ? "?" : r1(i3b.want420)} → ${i3b.want375 === null ? "?" : r1(i3b.want375)})`, i3b.want420 !== null && i3b.want375 !== null && Math.abs(i3b.want420 - i3b.want375) > 1 && Math.abs(i3b.before.fs - i3b.want420) <= 0.1 && Math.abs(i3b.after.fs - i3b.want375) <= 0.1]);
+  checks.push([`24 I3b: a late width with no event after it — at font 40 the strip's font-size follows the settled width (402 → 375: ${r1(i3b.before.fs)} → ${r1(i3b.after.fs)} px, want ${i3b.want402 === null ? "?" : r1(i3b.want402)} → ${i3b.want375 === null ? "?" : r1(i3b.want375)})`, i3b.want402 !== null && i3b.want375 !== null && Math.abs(i3b.want402 - i3b.want375) > 1 && Math.abs(i3b.before.fs - i3b.want402) <= 0.1 && Math.abs(i3b.after.fs - i3b.want375) <= 0.1]);
 
 
   // ---- 24c · 13.1 (C4): Settings and the template editor are full-screen sheets on the phone (D13.5,
@@ -18446,7 +18465,7 @@ const iphone = await (async () => {
       const sc = document.querySelector(".outline-scroll");
       const body = document.querySelector(".app-body");
       const btn = document.querySelector('.topbar-right .bar-btn[aria-label="Focus pane"]');
-      const fill = btn?.querySelector('rect[fill="currentColor"]');
+      const icon = btn?.querySelector("svg")?.getAttribute("class") ?? null;
       const scs = shell ? getComputedStyle(shell) : null;
       const mcs = scrim ? getComputedStyle(scrim) : null;
       const pcs = pane ? getComputedStyle(pane) : null;
@@ -18456,7 +18475,7 @@ const iphone = await (async () => {
         sidebar: !!body?.classList.contains("sidebar"),
         open: !!shell?.classList.contains("open"),
         pressed: btn?.getAttribute("aria-pressed") ?? null,
-        glyph: fill ? `${fill.getAttribute("width")}x${fill.getAttribute("height")}` : null,
+        glyph: icon && (/\btb-ico-top\b/.test(icon) ? "top" : "sidebar"),
         shell: rect(shell),
         body: rect(body),
         outline: rect(sc),
@@ -18536,11 +18555,11 @@ const iphone = await (async () => {
       ...(await pg.evaluate(() => {
         const body = document.querySelector(".app-body").getBoundingClientRect();
         const at = document.elementFromPoint(10, body.top + body.height / 2);
-        const fill = document.querySelector('.topbar-right .bar-btn[aria-label="Focus pane"] rect[fill="currentColor"]');
+        const icon = document.querySelector('.topbar-right .bar-btn[aria-label="Focus pane"] svg')?.getAttribute("class") ?? null;
         const scrim = document.querySelector(".focus-scrim");
         return {
           sidebar: document.querySelector(".app-body").classList.contains("sidebar"),
-          glyph: fill ? `${fill.getAttribute("width")}x${fill.getAttribute("height")}` : null,
+          glyph: icon && (/\btb-ico-top\b/.test(icon) ? "top" : "sidebar"),
           shellW: document.querySelector(".focus-pane-shell").getBoundingClientRect().width,
           scrim: scrim ? (scrim.classList.contains("open") ? "open" : "closed") : "none",
           edgeOnOutline: !!at?.closest(".outline-scroll"),
@@ -18552,7 +18571,7 @@ const iphone = await (async () => {
     await pg.close();
   }
   log.i1d = i1d;
-  checks.push([`24 I1 (C5a): at every phone page and the Duo's outer page (382×644) the focus pane is the sidebar dock with the left-column glyph (4.1x10.8), and the drawer starts CLOSED though pf.win.main persisted it open — the shell 0 wide, the scrim not open, (10, the body's middle) on the outline`, i1d.length === PHONE_PAGES.length + 1 && i1d.every((x) => x.seeded === true && x.sidebar && x.glyph === "4.1x10.8" && x.expanded === false && x.shellW === 0 && x.scrim === "closed" && x.edgeOnOutline)]);
+  checks.push([`24 I1 (C5a): at every phone page and the Duo's outer page (382×644) the focus pane is the sidebar dock with the sidebar icon, and the drawer starts CLOSED though pf.win.main persisted it open — the shell 0 wide, the scrim not open, (10, the body's middle) on the outline`, i1d.length === PHONE_PAGES.length + 1 && i1d.every((x) => x.seeded === true && x.sidebar && x.glyph === "sidebar" && x.expanded === false && x.shellW === 0 && x.scrim === "closed" && x.edgeOnOutline)]);
   const i1dWide = [];
   for (const open of [true, false]) {
     const pg = await phonePage(SNAPSHOT, DUO_WIDE, PERSIST({ open, width: 280 }));
@@ -18562,10 +18581,10 @@ const iphone = await (async () => {
       ...(await pg.evaluate(() => {
         const body = document.querySelector(".app-body").getBoundingClientRect();
         const at = document.elementFromPoint(10, body.top + body.height / 2);
-        const fill = document.querySelector('.topbar-right .bar-btn[aria-label="Focus pane"] rect[fill="currentColor"]');
+        const icon = document.querySelector('.topbar-right .bar-btn[aria-label="Focus pane"] svg')?.getAttribute("class") ?? null;
         return {
           sidebar: document.querySelector(".app-body").classList.contains("sidebar"),
-          glyph: fill ? `${fill.getAttribute("width")}x${fill.getAttribute("height")}` : null,
+          glyph: icon && (/\btb-ico-top\b/.test(icon) ? "top" : "sidebar"),
           shellW: document.querySelector(".focus-pane-shell").getBoundingClientRect().width,
           outlineLeft: document.querySelector(".outline-scroll").getBoundingClientRect().left,
           scrim: document.querySelectorAll(".focus-scrim").length,
@@ -18578,7 +18597,7 @@ const iphone = await (async () => {
     await pg.close();
   }
   log.i1dWide = i1dWide;
-  checks.push(["24 I1 (Phase 15, D15.4): the regular twin — the open Duo (867×635) LAUNCHES showing the persisted regular-width preference: open, the in-grid sidebar 280 wide with the outline beside it at 280, no scrim, (10, the body's middle) on the pane; persisted closed, closed — the outline from 0", i1dWide.length === 2 && i1dWide[0].sidebar && i1dWide[0].glyph === "4.1x10.8" && i1dWide[0].expanded === true && i1dWide[0].shellW === 280 && i1dWide[0].outlineLeft === 280 && i1dWide[0].scrim === 0 && i1dWide[0].edgeOnPane && i1dWide[1].expanded === false && i1dWide[1].shellW === 0 && i1dWide[1].outlineLeft === 0 && i1dWide[1].scrim === 0 && i1dWide[1].edgeOnOutline]);
+  checks.push(["24 I1 (Phase 15, D15.4): the regular twin — the open Duo (867×635) LAUNCHES showing the persisted regular-width preference: open, the in-grid sidebar 280 wide with the outline beside it at 280, no scrim, (10, the body's middle) on the pane; persisted closed, closed — the outline from 0", i1dWide.length === 2 && i1dWide[0].sidebar && i1dWide[0].glyph === "sidebar" && i1dWide[0].expanded === true && i1dWide[0].shellW === 280 && i1dWide[0].outlineLeft === 280 && i1dWide[0].scrim === 0 && i1dWide[0].edgeOnPane && i1dWide[1].expanded === false && i1dWide[1].shellW === 0 && i1dWide[1].outlineLeft === 0 && i1dWide[1].scrim === 0 && i1dWide[1].edgeOnOutline]);
 
   // I2: at every phone page, four rows pinned and the outline scrolled mid-range (asserted), the drawer
   // opened by a finger tap on the focus button: the shell (0, 44, min(280, innerWidth − 56), the body's
@@ -25424,8 +25443,8 @@ const trackerPane = await (async () => {
 
       // M7: no pane where D9 says none. The iPad's regular page with no project; the iPad's compact page (699 px, the
       // top strip) with none, then a project arriving (still none), widened to 1032 (drawn), the project removed (gone);
-      // the iPhone's page with none, then a project and its stage arriving, at 420 px and at the open Duo's 867: no pane,
-      // no chip, and nothing derived.
+      // the iPhone's page with none, then a project and its stage arriving, at 420 px and at the open Duo's 867: no pane
+      // at either; no chip and nothing derived at 420, the outliner's chips alone at 867 (Ryan, 2026-12-19; section 36).
       const PA = { ...PANE_NODES.find((n) => n.id === "pa"), trackerRole: "project" };
       const PAS = { ...PANE_NODES.find((n) => n.id === "pas"), trackerRole: "stage" };
       const m7 = {};
@@ -25464,13 +25483,13 @@ const trackerPane = await (async () => {
         m7.phoneProject = { ...shape7(await layoutOf(p)), chips: await p.evaluate(() => document.querySelectorAll(".tracker-chip, .tracker-chip-slot").length), derived: await p.evaluate(() => window.__qaDerivations) };
         await p.setViewportSize({ width: 867, height: 635 });
         await settle(p);
-        m7.phoneWide = { ...shape7(await layoutOf(p)), derived: await p.evaluate(() => window.__qaDerivations) };
+        m7.phoneWide = { ...shape7(await layoutOf(p)), chips: await p.evaluate(() => document.querySelectorAll(".tracker-chip").length), derived: await p.evaluate(() => window.__qaDerivations) };
         await p.close();
       }
       log.m7 = m7;
       // The phone's grid also holds the drawer's scrim below 700 px; no page holds a tracker element.
       const noPane = (s) => s.panes === 0 && !/with-tracker/.test(s.cls) && !s.kids.some((k) => /^tracker-/.test(k)) && s.kids.includes("outline-scroll");
-      checks.push([`29 M7 (3.6, D9): no pane on the iPad's regular page with no project (${m7.regular.panes}, .app-body ${m7.regular.cls}, ${JSON.stringify(m7.regular.kids)}); on its compact page none with no project (${m7.compact.panes}) and none once one arrives (${m7.compactProject.panes}, its chips drawn: ${m7.compactProject.chips}), drawn when the window is widened to 1032 (${m7.widened.panes}, ${m7.widened.cls}) and gone with the project (${m7.removed.panes}); on the iPhone's page none with no project (${m7.phone.panes}) or with one and its stage (${m7.phoneProject.panes}; chips ${m7.phoneProject.chips}), at 420 px or the open Duo's 867 (${m7.phoneWide.panes}), and nothing derived for it (${m7.phoneProject.derived}, ${m7.phoneWide.derived})`, noPane(m7.regular) && same(m7.regular.kids, ["focus-pane-shell", "outline-scroll"]) && noPane(m7.compact) && noPane(m7.compactProject) && m7.compactProject.chips === 5 && m7.widened.panes === 1 && /with-tracker/.test(m7.widened.cls) && same(m7.widened.kids, ["focus-pane-shell", "tracker-pane", "tracker-split", "outline-scroll"]) && noPane(m7.removed) && noPane(m7.phone) && noPane(m7.phoneProject) && m7.phoneProject.chips === 0 && m7.phoneProject.derived === 0 && noPane(m7.phoneWide) && m7.phoneWide.derived === 0]);
+      checks.push([`29 M7 (3.6, D9): no pane on the iPad's regular page with no project (${m7.regular.panes}, .app-body ${m7.regular.cls}, ${JSON.stringify(m7.regular.kids)}); on its compact page none with no project (${m7.compact.panes}) and none once one arrives (${m7.compactProject.panes}, its chips drawn: ${m7.compactProject.chips}), drawn when the window is widened to 1032 (${m7.widened.panes}, ${m7.widened.cls}) and gone with the project (${m7.removed.panes}); on the iPhone's page none with no project (${m7.phone.panes}) or with one and its stage (${m7.phoneProject.panes}; chips ${m7.phoneProject.chips}), at 420 px or the open Duo's 867 (${m7.phoneWide.panes}); nothing derived at 420 (${m7.phoneProject.derived}), and at 867 one derivation (${m7.phoneWide.derived}) for the outliner's chips (${m7.phoneWide.chips})`, noPane(m7.regular) && same(m7.regular.kids, ["focus-pane-shell", "outline-scroll"]) && noPane(m7.compact) && noPane(m7.compactProject) && m7.compactProject.chips === 5 && m7.widened.panes === 1 && /with-tracker/.test(m7.widened.cls) && same(m7.widened.kids, ["focus-pane-shell", "tracker-pane", "tracker-split", "outline-scroll"]) && noPane(m7.removed) && noPane(m7.phone) && noPane(m7.phoneProject) && m7.phoneProject.chips === 0 && m7.phoneProject.derived === 0 && noPane(m7.phoneWide) && m7.phoneWide.derived === 1 && m7.phoneWide.chips === m7.compactProject.chips]);
 
       // M8: the outline and the pane under the mouse wheel, on a tree of the mockup's lanes over 400 plain rows: over the
       // pane the wheel scrolls the pane (to its end, then nothing further) and never the outline or the page; over the
@@ -28116,8 +28135,7 @@ const trackerPresent = await (async () => {
       await pg.waitForTimeout(120);
       await frames(pg);
     };
-    // Play: the old outlined glyph on mobile, the SPARC Design System's Play in the desktop's pill (2026-12-19).
-    const PLAY = ".topbar .bar-btn:is(:has(.play-glyph), .tb-play)";
+    const PLAY = ".topbar .tb-play";
     /** The TopBar as drawn: its box, padding, font and fit count; what each group holds; every right-group button
      * (its label, pressed state, colour and box); Play's place and glyph; the accent and the dim resolved. */
     const topOf = (pg) =>
@@ -28130,7 +28148,7 @@ const trackerPresent = await (async () => {
           const r = el.getBoundingClientRect();
           return { label: el.getAttribute("aria-label") ?? el.getAttribute("title"), pressed: el.getAttribute("aria-pressed"), color: getComputedStyle(el).color, x: q(r.left), r: q(r.right), w: q(r.width), h: q(r.height) };
         };
-        const play = t.querySelector(".bar-btn:is(:has(.play-glyph), .tb-play)");
+        const play = t.querySelector(".tb-play");
         const svg = play?.querySelector("svg");
         const path = svg?.querySelector("path");
         const probe = document.createElement("span");
@@ -28156,7 +28174,7 @@ const trackerPresent = await (async () => {
                 ...btn(play),
                 title: play.getAttribute("title"),
                 active: play.classList.contains("active"),
-                index: [...play.parentElement.children].indexOf(play),
+                index: [...play.parentElement.querySelectorAll(":scope > .bar-btn")].indexOf(play),
                 icon: svg.getAttribute("class"),
                 pathFill: getComputedStyle(path).fill,
                 svg: { vb: svg.getAttribute("viewBox"), w: q(svg.getBoundingClientRect().width), h: q(svg.getBoundingClientRect().height), d: path.getAttribute("d"), fill: gs.fill, stroke: gs.stroke, sw: gs.strokeWidth, join: gs.strokeLinejoin, cap: gs.strokeLinecap },
@@ -28346,7 +28364,7 @@ const trackerPresent = await (async () => {
       await tp.close();
     }
     log.p3 = { finger: p3.finger, on: p3.on.play, st: p3.st.on, off: p3.off.on };
-    checks.push([`31 P3 (5.1, D19): on the iPad page with a touchscreen (finger mode ${p3.finger}), a trusted tap on Play presents (${p3.st.on}), Play alone (${p3.on.btns}) and pressed in the accent under the tap's sticky hover (${p3.on.play?.color} vs ${p3.on.accent}); a second tap leaves (${!p3.off.on})`, p3.finger !== null && p3.st.on && p3.on.btns === 1 && p3.on.play?.color === p3.on.accent && p3.on.play?.svg.fill === p3.on.accent && !p3.off.on]);
+    checks.push([`31 P3 (5.1, D19): on the iPad page with a touchscreen (finger mode ${p3.finger}), a trusted tap on Play presents (${p3.st.on}), Play alone (${p3.on.btns}) and pressed in the toolbar mockup's #0055FF under the tap's sticky hover (${p3.on.play?.color}); a second tap leaves (${!p3.off.on})`, p3.finger !== null && p3.st.on && p3.on.btns === 1 && p3.on.play?.color === "rgb(0, 85, 255)" && p3.on.play?.pathFill === "rgb(0, 85, 255)" && !p3.off.on]);
 
     // ---- P4 (5.1, D11, D13): Esc leaves; the outline's edit and a label's across the round trip -----------------
     // A row edited with its caret moved two characters back from its end: Play (its mousedown prevented, so the caret
@@ -29354,7 +29372,7 @@ const trackerPresent = await (async () => {
         await settle(tp);
         await tp.waitForTimeout(160);
       };
-      await tap(".topbar .bar-btn:has(.play-glyph)");
+      await tap(".topbar .tb-play");
       s8.finger = await tp.evaluate(() => document.documentElement.dataset.finger ?? null);
       s8.cell = await tp.evaluate(() => {
         const p = document.querySelector(".pm-top .pm-pick");
@@ -32194,7 +32212,7 @@ const trackerPresent = await (async () => {
             pick: at(document.querySelector(".pm-top .pm-pick")),
             chev: at(document.querySelector('.tracker-cell[data-phase-id="pcp3"] .tracker-disc')),
             head: at(document.querySelector('.tracker-project[data-project-id="pb"] .tracker-phead')),
-            play: at(document.querySelector(".topbar .bar-btn:is(:has(.play-glyph), .tb-play)")),
+            play: at(document.querySelector(".topbar .tb-play")),
             dots: at(document.querySelector(".tracker-present > .pm-bottom .pm-dots")),
             panel: at(document.querySelector(".ram-panel.pm-menu")),
           },
@@ -32508,9 +32526,9 @@ const trackerPresent = await (async () => {
       const pg = await deskPage(LAYOUT_NODES);
       await park(pg);
       const playOf = () => pg.evaluate(() => {
-        const p = document.querySelector(".topbar .bar-btn:is(:has(.play-glyph), .tb-play)");
+        const p = document.querySelector(".topbar .tb-play");
         const cs = getComputedStyle(p);
-        const other = [...document.querySelectorAll(".topbar .bar-btn")].find((b) => !b.matches(".tb-play") && !b.querySelector(".play-glyph"));
+        const other = [...document.querySelectorAll(".topbar .bar-btn")].find((b) => !b.matches(".tb-play"));
         const probe = document.createElement("span");
         document.body.append(probe);
         const tok = (v) => {
@@ -33790,6 +33808,171 @@ const navSec = await (async () => {
 })();
 const navChecks = navSec.checks;
 
+// ---- 36. Mobile: the TopBar's pills, and the tracker on the iPhone (Ryan, 2026-12-19) --------
+qaSection("36. Mobile: the TopBar's pills, and the tracker on the iPhone");
+// His mobile toolbar mockup (Claude/working-memory/phase-specs/mobile-topbar-mockup-2026-12-19.png beside
+// the repo): the desktop's pill with Undo, Redo and a thin rule first, the sync cloud before the gear, every
+// icon #D6D6D6 — larger than the desktop's, for a finger. Section 2c's reads, on mobile pages. Then the
+// outliner's PROJECT / STAGE / PHASE chips on the iPhone Duo, only while its page is 700 px wide or more;
+// and the iPhone's focus pane drawing its project and phase chips and its stage bar from roles in its data.
+const mobileSec = await (async () => {
+  const checks = [];
+  const log = {};
+  const pages = [];
+  let ranToEnd = false;
+  const same = (a, c) => JSON.stringify(a) === JSON.stringify(c);
+  const near = (a, c, tol) => Math.abs(a - c) <= tol;
+  const NODES36 = placePinned([
+    node("m36-p", null, 0, "PromptFlow", "bulletPoint", { trackerRole: "project" }),
+    node("m36-s", "m36-p", 0, "Mobile", "bulletPoint", { trackerRole: "stage" }),
+    node("m36-a", "m36-s", 0, "Cursor fixes", "checkbox", { isHighlighted: true, stage: "building" }),
+    node("m36-a1", "m36-a", 0, "Decide the tap away", "checkbox"),
+    node("m36-b", "m36-s", 1024, "Toolbar pill", "checkbox"),
+    node("m36-r", null, 1024, "A plain root", "bulletPoint"),
+  ]);
+  const SYNCED = { configured: true, syncing: false, lastSyncedAt: Date.now(), error: null, failures: 0, pending: 0, blockedDeletes: null, holdKills: null, holdThreshold: null, notice: null, attention: null, conflicts: 0, conflictsRev: 0 };
+  const open36 = async (size, snapshot = { rev: 1, nodes: NODES36, canUndo: true, canRedo: false }) => {
+    const pg = await shellPage(snapshot, { hasTouch: true, isMobile: size.idiom === "phone", ...size });
+    pages.push(pg);
+    await pg.evaluate((st) => window.__PF_QA_EVENT("sync://status", st), SYNCED);
+    await pg.waitForSelector(".topbar .sync-cloud-successful", { timeout: 5000 });
+    await Promise.all([pg.waitForTimeout(300), shellFrames(pg)]); // past the 200 ms colour fade
+    return pg;
+  };
+  /** Each pill: its box and fill; each button: name, icon, box, colour and INK (its shapes' own boxes); the rule. */
+  const read = (pg) =>
+    pg.evaluate(() => {
+      const bar = document.querySelector(".topbar");
+      const br = bar.getBoundingClientRect();
+      const box = (r) => ({ l: r.left, t: r.top, r: r.right, b: r.bottom, w: r.width, h: r.height });
+      const pills = [...bar.querySelectorAll(".tb-pill")].map((p) => ({
+        em: parseFloat(getComputedStyle(p).fontSize),
+        box: box(p.getBoundingClientRect()),
+        bg: getComputedStyle(p).backgroundColor,
+        btns: [...p.querySelectorAll(":scope > .bar-btn")].map((b) => {
+          const sh = [...b.querySelectorAll("svg path")].map((n) => n.getBoundingClientRect());
+          return {
+            name: b.classList.contains("sync-indicator") ? "sync" : (b.getAttribute("aria-label") ?? b.title),
+            text: b.textContent.trim(),
+            icon: b.querySelector("svg")?.getAttribute("class") ?? null,
+            inert: b.disabled || b.getAttribute("aria-disabled") === "true",
+            color: getComputedStyle(b).color,
+            box: box(b.getBoundingClientRect()),
+            ink: { l: Math.min(...sh.map((x) => x.left)), t: Math.min(...sh.map((x) => x.top)), r: Math.max(...sh.map((x) => x.right)), b: Math.max(...sh.map((x) => x.bottom)) },
+          };
+        }),
+        rules: [...p.querySelectorAll(".tb-rule")].map((r) => {
+          const cs = getComputedStyle(r, "::after");
+          return { x: r.getBoundingClientRect().left, w: r.getBoundingClientRect().width, line: parseFloat(cs.width), h: parseFloat(cs.height), bg: cs.backgroundColor, after: r.previousElementSibling?.getAttribute("aria-label") ?? null };
+        }),
+      }));
+      return { iw: innerWidth, mid: (br.top + br.bottom) / 2, pills, loose: [...bar.querySelectorAll(".bar-btn")].filter((b) => !b.closest(".tb-pill")).length };
+    });
+  const names = (t, i) => t.pills[i].btns.map((x) => x.name);
+  const D6 = "rgb(214, 214, 214)";
+  const INERT = "rgba(255, 255, 255, 0.2)";
+  try {
+    const at = {
+      phone: await open36({ width: 382, height: 644, idiom: "phone" }),
+      duo: await open36({ width: 867, height: 635, idiom: "phone" }),
+      pad: await open36({ width: 1032, height: 900, idiom: "pad" }),
+      slim: await open36({ width: 375, height: 800, idiom: "pad" }),
+    };
+    const t = {};
+    for (const [k, pg] of Object.entries(at)) {
+      t[k] = await read(pg);
+      await pg.locator(".topbar").screenshot({ path: `${OUT}/mobile-pills-${k}.png` });
+    }
+    log.pills = Object.fromEntries(Object.entries(t).map(([k, x]) => [k, x.pills.map((p) => ({ em: p.em, w: +p.box.w.toFixed(2), h: +p.box.h.toFixed(2), btns: p.btns.map((y) => [y.name, y.icon, y.color]), rules: p.rules }))]));
+    const all = Object.values(t);
+    const REST = ["Focus pane", "Hide completed", "Templates", "sync", "Settings"];
+    checks.push([`36 M1: mobile's strip is two pills with nothing outside them and no text in a button — ‹ › ⌂ on the left; on the right Undo, Redo, then ${REST.join(", ")} (${JSON.stringify(names(t.phone, 1))}), with Play after Redo where the tracker pane can show (the iPad at 1032) and neither Undo nor Redo in an iPad window under 420 px`,
+      all.every((x) => x.pills.length === 2 && x.loose === 0 && same(names(x, 0), ["Back", "Forward", "Home"]) && x.pills.every((p) => p.btns.every((y) => y.text === "" && /^tb-icon /.test(y.icon ?? "")))) &&
+        same(names(t.phone, 1), ["Undo", "Redo", ...REST]) && same(names(t.duo, 1), ["Undo", "Redo", ...REST]) && same(names(t.pad, 1), ["Undo", "Redo", "Presentation Mode", ...REST]) && same(names(t.slim, 1), REST)]);
+    checks.push(["36 M2: the mockup's colours — every live icon #D6D6D6, Play and the sidebar no brighter; an inert one (‹ › with no history, ⌂ at the root, Redo with nothing to redo) white at 0.2; the capsule the white wash of 0.05",
+      all.every((x) => x.pills.every((p) => p.bg === "rgba(255, 255, 255, 0.05)" && p.btns.every((y) => y.color === (y.inert ? INERT : D6)))) && t.phone.pills[0].btns.every((y) => y.inert) && !t.phone.pills[1].btns[0].inert && t.phone.pills[1].btns[1].inert]);
+    checks.push([`36 M3: the pills are 1.35 times the desktop's from 420 px of window and 1.18 below (their em ${all.map((x) => x.pills[0].em).join(" / ")} px), 0.854 em tall, on the strip's centre line, the buttons tiling each edge to edge`,
+      near(t.phone.pills[1].em, 18.88, 0.02) && near(t.slim.pills[1].em, 18.88, 0.02) && near(t.duo.pills[1].em, 21.6, 0.02) && near(t.pad.pills[1].em, 21.6, 0.02) &&
+        all.every((x) => x.pills.every((p) => near(p.box.h, 0.854 * p.em, 0.1) && near((p.box.t + p.box.b) / 2, x.mid, 0.3) && near(p.btns[0].box.l, p.box.l, 0.05) && near(p.btns.at(-1).box.r, p.box.r, 0.05) && p.btns.every((y, i) => i === 0 || near(y.box.l, p.btns[i - 1].box.r, 0.05))))]);
+    // The INK, as Ryan reads it: every icon's on the pill's centre line; the gaps between neighbours as drawn.
+    const inkMid = (y) => (y.ink.t + y.ink.b) / 2;
+    const worst = Math.max(...all.flatMap((x) => x.pills.flatMap((p) => p.btns.map((y) => Math.abs(inkMid(y) - (p.box.t + p.box.b) / 2) / p.em))));
+    checks.push([`36 M4: every icon's INK sits on its pill's centre line within 0.06 em (worst ${worst.toFixed(3)})`, worst <= 0.06]);
+    const gaps = (p) => p.btns.slice(1).map((y, i) => (y.ink.l - p.btns[i].ink.r) / p.em);
+    const g = gaps(t.pad.pills[1]);
+    const WANT = [0.94, 1.85, 1.07, 1.07, 1.07, 0.96, 0.78]; // the mockup's, in em: Undo–Redo, Redo–Play across the rule, then one by one
+    log.gaps = g.map((x) => +x.toFixed(3));
+    checks.push([`36 M5: the gaps between icons are the mockup's within 0.09 em on the iPad's full strip (${g.map((x) => x.toFixed(2)).join(", ")} for ${WANT.join(", ")})`, g.length === WANT.length && g.every((x, i) => near(x, WANT[i], 0.09))]);
+    const rule = t.pad.pills[1].rules[0];
+    const [undoB, redoB, playB] = t.pad.pills[1].btns;
+    checks.push([`36 M6: one thin rule after Redo, half the pill tall, about midway between Redo's and the next icon's ink, taking no width (${JSON.stringify(rule)}); none where Undo and Redo are not shown`,
+      !!undoB && t.pad.pills[1].rules.length === 1 && t.phone.pills[1].rules.length === 1 && t.slim.pills[1].rules.length === 0 && rule.after === "Redo" && rule.w === 0 && rule.line >= 1 && rule.line < 2 && near(rule.h, t.pad.pills[1].box.h / 2, 0.3) && near(rule.x, (redoB.ink.r + playB.ink.l) / 2, 0.06 * t.pad.pills[1].em)]);
+    // A phone's strip leaves the drilled title the room it had.
+    const gap = t.phone.pills[1].box.l - t.phone.pills[0].box.r - 16;
+    checks.push([`36 M7: on the closed Duo (382 px) 40 px or more is left between the pills for the drilled title (${gap.toFixed(1)})`, gap >= 40]);
+    // The states that swap: the cloud's four and the sidebar's two keep every neighbour where it was.
+    // (Within 0.05 px: WebKit lays out in 1/64 px, and the plain cloud's box is another width, trimmed.)
+    const lefts = (t) => t.pills[1].btns.map((y) => y.box.l);
+    const still = (a, c) => a.length === c.length && a.every((x, i) => near(x, c[i], 0.05));
+    const xs = async (pg) => lefts(await read(pg));
+    const cloudOf = (pg) => pg.evaluate(() => [...document.querySelector(".sync-indicator").classList].find((c) => c.startsWith("sync-cloud-")));
+    const before = await xs(at.pad);
+    const clouds = {};
+    for (const [k, st] of [["failed", { failures: 2 }], ["kept", { conflicts: 1 }], ["never", { lastSyncedAt: null }], ["off", { configured: false }], ["ok", {}]]) {
+      await at.pad.evaluate((x) => window.__PF_QA_EVENT("sync://status", x), { ...SYNCED, ...st });
+      await shellFrames(at.pad);
+      clouds[k] = [await cloudOf(at.pad), still(await xs(at.pad), before)];
+    }
+    await at.pad.locator('.topbar-right .bar-btn[aria-label="Focus pane"]').click();
+    await shellFrames(at.pad);
+    const paneOpen = await read(at.pad);
+    log.clouds = clouds;
+    checks.push([`36 M8: the cloud says the state — ticked once synced, plain before that or with sync off, crossed for trouble, the warning for kept text — and neither it nor the sidebar's open icon moves a neighbour (${JSON.stringify(clouds)})`,
+      same(Object.fromEntries(Object.entries(clouds).map(([k, v]) => [k, v[0]])), { failed: "sync-cloud-failure", kept: "sync-cloud-warning", never: "sync-cloud-cloud", off: "sync-cloud-cloud", ok: "sync-cloud-successful" }) && Object.values(clouds).every((v) => v[1]) &&
+        paneOpen.pills[1].btns.find((y) => y.name === "Focus pane").icon === "tb-icon tb-ico-sidebar-open" && still(lefts(paneOpen), before)]);
+
+    // ---- The outliner's chips on the iPhone Duo: wide only, live across the line.
+    const chips = (pg) => pg.evaluate(() => [...document.querySelectorAll(".node-row .tracker-chip")].map((c) => c.dataset.chip));
+    const ALL = ["Project", "Stage 1", "Phase 1", "Phase 2"];
+    const c = { closed: await chips(at.phone), wide: await chips(at.duo) };
+    for (const [k, size] of [["tall", { width: 669, height: 835 }], ["wideAgain", { width: 867, height: 635 }], ["outer", { width: 382, height: 644 }]]) {
+      await at.duo.setViewportSize(size);
+      await at.duo.waitForFunction((w) => innerWidth === w && document.documentElement.dataset.width === (w >= 700 ? "regular" : "compact"), size.width);
+      await shellFrames(at.duo);
+      c[k] = await chips(at.duo);
+    }
+    c.pane = await at.duo.evaluate(() => document.querySelectorAll(".tracker-pane, .tracker-split, .tb-play").length);
+    log.chips = c;
+    checks.push([`36 C1: the open iPhone Duo held wide (867 px) draws the outliner's chips (${JSON.stringify(c.wide)}); turned tall (669), closed (382) and on any narrower phone page none, and they come back with the width, with no reload`,
+      same(c.wide, ALL) && same(c.closed, []) && same(c.tall, []) && same(c.wideAgain, ALL) && same(c.outer, [])]);
+    checks.push(["36 C2: …and nothing else of the tracker comes with them: no pane, no divider, no Play on the iPhone at any width", c.pane === 0 && !names(t.duo, 1).includes("Presentation Mode")]);
+
+    // ---- The iPhone's focus pane, from roles in its data.
+    await at.phone.locator('.topbar-right .bar-btn[aria-label="Focus pane"]').click();
+    await at.phone.waitForFunction(() => document.querySelector(".focus-stage-track")?.getBoundingClientRect().height > 10 && document.querySelector(".focus-pane-shell").getBoundingClientRect().width >= 279);
+    const fp = await at.phone.evaluate(() => {
+      const row = document.querySelector(".focus-row");
+      return {
+        chips: [...row.querySelectorAll(".focus-chip")].map((x) => [x.className.replace("focus-chip focus-chip-", ""), x.textContent, x.getBoundingClientRect().height > 8]),
+        bar: row.querySelector(".focus-stages-drawer").classList.contains("open"),
+        lit: row.querySelector(".focus-stage.current")?.getAttribute("aria-label") ?? null,
+        task: row.querySelector(".focus-task-text")?.textContent ?? null,
+      };
+    });
+    await at.phone.screenshot({ path: `${OUT}/phone-focus-pane.png` });
+    log.focus = fp;
+    checks.push([`36 F1: the iPhone's focus pane heads a pinned phase with its PROJECT and PHASE chips and draws its stage bar and task (${JSON.stringify(fp)})`,
+      same(fp, { chips: [["project", "PromptFlow", true], ["phase", "Cursor fixes", true]], bar: true, lit: "Building", task: "Decide the tap away" })]);
+    ranToEnd = true;
+  } catch (err) {
+    log.aborted = String(err?.stack ?? err).slice(0, 600);
+  }
+  for (const pg of pages) await pg.close().catch(() => {});
+  checks.push([`36: every step of the section ran to its end${log.aborted ? ` (aborted: ${log.aborted})` : ""}`, ranToEnd]);
+  return { checks, log };
+})();
+const mobileChecks = mobileSec.checks;
+
 // ---- Report ------------------------------------------------------------------
 qaSection('Report');
 const eq = (a, b, tol = 0.6) => Math.abs(a - b) <= tol;
@@ -34065,6 +34248,7 @@ const checks = [
   ...chipsChecks,
   ...caretChecks,
   ...navChecks,
+  ...mobileChecks,
   ["no page errors" + (errors.length ? `: ${JSON.stringify(errors.slice(0, 3))}` : ""), errors.length === 0],
 ];
 console.log("\nrest    :", JSON.stringify(rest));
@@ -34141,6 +34325,7 @@ console.log("typing  :", JSON.stringify(typing.log));
 console.log("chips   :", JSON.stringify(chipsSec.log));
 console.log("caret   :", JSON.stringify(caretSec.log));
 console.log("nav     :", JSON.stringify(navSec.log));
+console.log("mobile  :", JSON.stringify(mobileSec.log));
 if (errors.length) console.log("errors  :", errors.slice(0, 5));
 console.log();
 let failed = 0;

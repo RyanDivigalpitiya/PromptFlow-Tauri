@@ -1,7 +1,7 @@
 // @sparc-design-system icon=PromptFlow/Play.svg sha=b4598f4 role=adopted
 // Copied from SPARC_DESIGN_SYSTEM — tune it there, then re-adopt; do not edit this copy in place.
 // Converted from SPARC_DESIGN_SYSTEM/assets/Icons/PromptFlow/Play.svg: Presentation Mode's Play,
-// first in the desktop's right pill (Ryan's 2026-12-19 toolbar mockup) — white at rest, #0055FF
+// first in the TopBar's right pill (Ryan's 2026-12-19 toolbar mockup) — white at rest, #0055FF
 // while presenting. Fill-only — its one hard-coded fill (#FFFFFF) is `currentColor`, so the
 // button's colour paints it. The asset's own viewBox (13 × 16, NOT square: a triangle taller than
 // wide) is kept and its `width` / `height` (px) dropped, so the caller sizes it as a rectangle; the

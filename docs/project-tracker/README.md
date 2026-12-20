@@ -222,6 +222,8 @@ The feature is checked at four levels, and each phase's gate ran them on its fin
 
 ## Open for Ryan
 
+**Decided since (Ryan, 2026-12-19):** the iPhone draws the outliner's chips while its page is 700 px wide or more, the iPhone Duo unfolded and held wide, which amends D10 and D20 for that one case; the pane, Presentation Mode and the ⋯ entries stay off the iPhone (`caps.trackerChipsWhenWide`; qa section 36). His report the same day that the iPhone's focus pane showed no phase chip and no stage bar was missing data, not missing UI: the phone had pulled his roles on a build that dropped them, and an upgraded client now reads them again (`reread_for_new_fields`, *Sync* in `CLAUDE.md`).
+
 Ryan pre-approved every assumption made on his behalf (2026-12-12), so all of decisions D1–D20 are his to overturn; the plan names D1 (nobody reviews before the sitting), D6 (what is bolded automatically), D9 (no pane in a narrow iPad window, no show / hide button), D13 (which click edits and which toggles) and D15 (how the marker behaves) as the ones most worth a second look. Below is every amendment the build recorded on the hub plan, and every choice a phase flagged as his, with what was done and, where there is one, the alternative.
 
 Phase 1 — the data:

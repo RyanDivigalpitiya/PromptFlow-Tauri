@@ -1,7 +1,7 @@
 // @sparc-design-system icon=PromptFlow/Prompt.svg sha=b4598f4 role=adopted
 // Copied from SPARC_DESIGN_SYSTEM — tune it there, then re-adopt; do not edit this copy in place.
 // Converted from SPARC_DESIGN_SYSTEM/assets/Icons/PromptFlow/Prompt.svg: the TopBar's Templates
-// button, a page with a folded corner, in the desktop's right pill (Ryan's 2026-12-19 toolbar
+// button, a page with a folded corner, in the TopBar's right pill (Ryan's 2026-12-19 toolbar
 // mockup). Fill-only — its one hard-coded fill (#FFFFFF) is `currentColor`, and the group's baked
 // `opacity="0.5"` (the mockup's resting grey) is dropped: the button's colour paints that grey, so
 // hover can brighten it. The asset's own viewBox (13 × 15, NOT square) is kept and its `width` /

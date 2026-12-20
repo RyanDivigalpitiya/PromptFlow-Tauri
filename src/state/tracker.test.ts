@@ -16,7 +16,10 @@ vi.mock("../lib/api", () => ({
     return () => {};
   }),
 }));
-const page = vi.hoisted(() => ({ caps: { projectTracker: true } }));
+const page = vi.hoisted(() => {
+  const width = { now: "regular" };
+  return { caps: { projectTracker: true, trackerChipsWhenWide: false }, width, widthClass: () => width.now };
+});
 vi.mock("../lib/platform", () => page);
 vi.mock("../lib/tracker", async (original) => {
   const real = await original<typeof import("../lib/tracker")>();
@@ -68,6 +71,8 @@ const label = (id: string) => trackerChipOf(id)?.label ?? null;
  * s2's c; a root flagged stage (dormant) and a plain root. */
 beforeEach(async () => {
   page.caps.projectTracker = true;
+  page.caps.trackerChipsWhenWide = false;
+  page.width.now = "regular";
   await load([
     rec("p", null, 1024, { trackerRole: "project" }),
     rec("s1", "p", 1024, { trackerRole: "stage" }),
@@ -262,6 +267,18 @@ describe("trackerChipOf: the chip each row draws", () => {
     page.caps.projectTracker = false;
     for (const id of ["p", "s1", "a", "c"]) expect(trackerChipOf(id)).toBeNull();
     expect(derives).not.toHaveBeenCalled();
+  });
+
+  it("on the iPhone the chips show while the page is wide (the Duo unfolded, held wide) and go the moment it is not (Ryan, 2026-12-19)", () => {
+    page.caps.projectTracker = false;
+    page.caps.trackerChipsWhenWide = true;
+    page.width.now = "compact";
+    for (const id of ["p", "s1", "a", "c"]) expect(trackerChipOf(id)).toBeNull();
+    expect(derives).not.toHaveBeenCalled();
+    page.width.now = "regular";
+    expect(["p", "s1", "a", "plain", "dormant"].map(label)).toEqual(["Project", "Stage 1", "Phase 1", null, null]);
+    page.width.now = "compact";
+    expect(trackerChipOf("p")).toBeNull();
   });
 });
 

@@ -1,0 +1,30 @@
+// @sparc-design-system icon=Cloud/Cloud Warning.svg sha=648b7c2 role=adopted
+// Copied from SPARC_DESIGN_SYSTEM — tune it there, then re-adopt; do not edit this copy in place.
+// Converted from SPARC_DESIGN_SYSTEM/assets/Icons/Cloud/Cloud Warning.svg: the sync indicator while
+// the conflicts list holds text a merge replaced (`lib/syncIndicator.ts`). Fill-only: its
+// hard-coded fill (#FF9300) is `currentColor`, so the button's colour paints it. The asset's own
+// viewBox (62 × 32, NOT square) is kept and its `width` / `height` (px) dropped, so the caller
+// sizes it as a rectangle. Dropped: the `<title>` (an SVG title is text a label read would find)
+// and Sketch's ids. The cloud keeps the asset's 0.2 opacity behind the solid mark, so one colour
+// still draws both; the amber itself is the indicator's (styles.css). The group's `transform` stays
+// a transform.
+import type { SVGProps } from "react";
+
+export function IconCloudWarning(props: SVGProps<SVGSVGElement>) {
+  return (
+    <svg viewBox="0 0 62 32" xmlns="http://www.w3.org/2000/svg" aria-hidden="true" {...props}>
+      <g stroke="none" strokeWidth="1" fill="none" fillRule="evenodd">
+        <g transform="translate(0.8, 0.7605)" fill="currentColor">
+          <path
+            d="M61,22.7534954 C61,26.9732673 57.5586203,30.4146527 53.3387065,30.4146527 L7.66115731,30.4146527 C3.44138534,30.4146527 0,26.9734092 0,22.7534954 C0,18.5254246 3.44124348,15.0866636 7.66683172,15.0866636 C8.04918738,15.0866636 8.41216494,14.9370437 8.68091899,14.6599767 C8.94968014,14.3829096 9.09097994,14.0143995 9.0854403,13.6320581 L9.077128,13.4630459 C9.077128,9.53415813 12.2828127,6.33386412 16.2119842,6.33386412 C17.1346426,6.33386412 18.0212685,6.5028763 18.8635631,6.83813438 C19.5590112,7.11520144 20.337561,6.81596874 20.6645486,6.14268629 C22.515398,2.35516218 26.2835582,0 30.4947476,0 C34.7089871,0 38.474381,2.35509125 40.3249466,6.14268629 C40.6518917,6.81596874 41.4387616,7.11520853 42.1259321,6.83813438 C42.970993,6.50564966 43.857619,6.33386412 44.7775111,6.33386412 C48.7063988,6.33386412 51.9123673,9.53401627 51.9123673,13.4630459 L51.904055,13.6403711 C51.8957427,14.0227267 52.0453619,14.3912368 52.3141159,14.6627571 C52.5773303,14.9398242 52.9458333,15.0894441 53.3282032,15.0894441 C57.5590402,15.0866736 61,18.525155 61,22.7534386 L61,22.7534954 Z"
+            opacity="0.2"
+          />
+          <path
+            d="M27.8535832,9.11213913 C27.8535832,7.62093827 29.0670378,6.40857943 30.5571429,6.40857943 C32.0483437,6.40857943 33.2607026,7.62203406 33.2607026,9.11213913 L33.2427842,9.73628452 L32.0522139,20.7658601 C31.9855181,21.5482844 31.3334987,22.1595096 30.5590253,22.1595096 C29.7845519,22.1595096 29.1315336,21.5483099 29.0658367,20.7658601 L27.8752664,9.73628452 L27.8573484,9.11213913 L27.8535832,9.11213913 Z M30.5571429,24.0399476 C29.6273976,24.0399476 28.8728269,24.7944928 28.8728269,25.7242635 C28.8728269,26.6540088 29.6273721,27.4085794 30.5571429,27.4085794 C31.4869136,27.4085794 32.2414588,26.6540342 32.2414588,25.7242635 C32.2414588,24.7945183 31.4869136,24.0399476 30.5571429,24.0399476 Z"
+            fillRule="nonzero"
+          />
+        </g>
+      </g>
+    </svg>
+  );
+}

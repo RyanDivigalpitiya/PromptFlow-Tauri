@@ -1,7 +1,7 @@
 // @sparc-design-system icon=PromptFlow/Gear.svg sha=b4598f4 role=adopted
 // Copied from SPARC_DESIGN_SYSTEM — tune it there, then re-adopt; do not edit this copy in place.
 // Converted from SPARC_DESIGN_SYSTEM/assets/Icons/PromptFlow/Gear.svg: the TopBar's Settings, last
-// in the desktop's right pill (Ryan's 2026-12-19 toolbar mockup), in place of the Mac's text ⚙.
+// in the TopBar's right pill (Ryan's 2026-12-19 toolbar mockup), in place of the Mac's text ⚙.
 // Fill-only — its one hard-coded fill (#FFFFFF) is `currentColor`, and the group's baked
 // `opacity="0.5"` (the mockup's resting grey) is dropped: the button's colour paints that grey, so
 // hover can brighten it. The asset's own viewBox (15 × 16, NOT square) is kept and its `width` /

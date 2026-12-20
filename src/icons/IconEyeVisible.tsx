@@ -1,7 +1,7 @@
 // @sparc-design-system icon=Eye-Visible.svg sha=8e9a321 role=adopted
 // Copied from SPARC_DESIGN_SYSTEM — tune it there, then re-adopt; do not edit this copy in place.
 // Converted from SPARC_DESIGN_SYSTEM/assets/Icons/Eye-Visible.svg: the TopBar's hide-completed
-// button while completed rows SHOW, in the desktop's right pill (Ryan's 2026-12-19 toolbar mockup;
+// button while completed rows SHOW, in the TopBar's right pill (Ryan's 2026-12-19 toolbar mockup;
 // `IconEyeHidden` while they are hidden). Stroke-only — its hard-coded stroke (#B2B2B2) is
 // `currentColor` and its fill `none`, so the button's colour paints it; the strokes' own widths and
 // round caps and joins are kept. The asset's own viewBox (92 × 92, square, the ink 86 × 63 of it)

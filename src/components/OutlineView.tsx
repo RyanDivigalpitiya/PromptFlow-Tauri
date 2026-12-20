@@ -47,7 +47,7 @@ import { selectionMouseDown, selectionPointerDown } from "../state/selectionDrag
 import { useSettings } from "../state/settings";
 import { trackerChipOf } from "../state/tracker";
 import { useWindowState } from "../state/windowState";
-import { caps } from "../lib/platform";
+import { caps, usePhonePaneOverlay } from "../lib/platform";
 import { installOutlineAnchor } from "../lib/outlineAnchor";
 import { installTouchHost, tapRegionRef, tapRegionWith } from "../lib/touchPress";
 import { outlineTouchDown, withKept } from "../state/touchOutline";
@@ -127,6 +127,10 @@ export function OutlineView() {
   const structureV = useSyncExternalStore(subscribeStructure, () =>
     mirror.structureVersion(),
   );
+  // …and when a phone page crosses the 700 px line (the iPhone Duo turned or folded): the rows' tracker
+  // chips show only above it (`trackerChipsShown`, read by `trackerChipOf` below). Elsewhere it
+  // subscribes to nothing.
+  usePhonePaneOverlay();
   // Re-render when an expand/collapse animation starts or ends, so `.outline-inner`
   // gains/loses the gated `.rows-animating` transition class — and so `rangeExtractor`
   // below gets a fresh identity at exactly that moment (see there).

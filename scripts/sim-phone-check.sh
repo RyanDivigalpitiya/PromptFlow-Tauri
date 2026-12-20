@@ -427,15 +427,18 @@ elif cmd == "pixels":                  # pixels BMP SCREENW JSON[[x,y,label],…
 elif cmd == "bmp-size":                # bmp-size BMP → "w h"
     w, H, px, lum = bmp(sys.argv[2])
     print(w, H)
-elif cmd == "topbar-expect":           # topbar-expect FONT W N WCLEFT → 16 × topbarFitScale(topbarScale(font), W, N, max(14, wcLeft))
-    # design-p13 §4.1.1's formula, re-derived here from its constants (1.625em buttons, 4px between
-    # a group's buttons, 8px between the groups, 14px on the right), never read from the page.
+elif cmd == "topbar-expect":           # topbar-expect FONT W N WCLEFT → 16 × topbarFitScale(topbarScale(font), W, the pills' em, max(14, wcLeft))
+    # design-p13 §4.1.1's formula over the strip's two pills (2026-12-19), re-derived here from the
+    # mockup's numbers, never read from the page: 8px between the strip's three parts, 14px on the right,
+    # and in em of the pills' font (1.35 of the strip's from 420px of page, 1.18 below) ‹ › ⌂ 3.516, then
+    # Undo, Redo and their rule, the sidebar, the eye, Templates, the cloud (a 10th button) and the gear.
     font, w, n, wc = float(sys.argv[2]), float(sys.argv[3]), int(float(sys.argv[4])), float(sys.argv[5])
     s = min(max(font / 14, 1), 1.8)
-    pad = max(14.0, wc)
-    fixed = pad + 14 + 2 * 8 + 4 * max(0, n - 2)
-    avail = w - fixed
-    fit = s if not (avail > 0) else min(s, avail / (n * 1.625 * 16))
+    sync = n >= 10
+    right = 0.66 + 0.611 + 0.9 + 0.605 + 0.9 + 0.92 + 0.55 + 1.04 + 0.7 + 1.04 + 0.45 + (0.52 + 0.42 + 1.016 + 0.28 + 0.52 if sync else 1.04) + 0.506
+    em = (3.516 + right) * (1.35 if w >= 420 else 1.18)
+    avail = w - (max(14.0, wc) + 14 + 2 * 8)
+    fit = s if not (avail > 0) else min(s, avail / (em * 16))
     print(round(16 * fit, 3))
 elif cmd == "shrink":                  # shrink SRC DST → a half-size 128-colour palette PNG
     from PIL import Image

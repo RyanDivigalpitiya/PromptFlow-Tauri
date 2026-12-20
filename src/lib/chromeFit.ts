@@ -35,23 +35,69 @@ export function menuScale(scale: number, width: number): number {
   return fitScale(scale, width - 2 * MENU_EDGE_PX, MENU_FIT_EM);
 }
 
-/** The TopBar's fixed px and per-button ems — styles.css `.bar-btn`'s width, the gap inside
- * `.topbar-left` / `.topbar-right`, `.topbar`'s gap between its three parts, and the strip's right
- * inset (the desktop's and the mobile strip's alike). Keep in step: chromeFit.test.ts reads each one
- * back out of styles.css. */
-export const TOPBAR_BTN_EM = 1.625;
-export const TOPBAR_BTN_GAP_PX = 4;
+/** The TopBar's fixed px: `.topbar`'s gap between its three parts and the strip's right inset (the
+ * desktop's and the mobile strip's alike). Keep in step: chromeFit.test.ts reads each one back out of
+ * styles.css, as it does every em below. */
 export const TOPBAR_GROUP_GAP_PX = 8;
 export const TOPBAR_PAD_RIGHT_PX = 14;
 
-/** The TopBar's scale, capped so `buttons` bar buttons (both groups), their gaps and the strip's
- * insets fit across `width` (Phase 13, D13.2). The title (`flex: 1; min-width: 0`) gives way first,
- * so nothing is reserved for it: at the default font the cap never binds on any phone, and where it
- * binds the drilled title is the first thing to go. `padLeft` is the strip's left inset —
+/** The TopBar's pills in em of their own font (styles.css `.tb-pill`): the padding at a pill's two ends,
+ * a button's on either side in each pill, the ones that differ, and every icon's box across (less the
+ * margins that trim the turned chevrons). */
+export const TOPBAR_PILL = {
+  end: 0.33,
+  padLeftPill: 0.41,
+  padRightPill: 0.52,
+  /** Undo and Redo: the side toward each other, and the two sides of the rule after them. */
+  undoPad: 0.45,
+  beforeRule: 0.9,
+  afterRule: 0.92,
+  /** The cloud, wide and light at its ends: before and after it. */
+  cloudBefore: 0.42,
+  cloudAfter: 0.28,
+  icon: { chevron: 0.343, home: 0.53, undo: 0.611, redo: 0.605, play: 0.44, sidebar: 0.55, eye: 0.7, prompt: 0.45, cloud: 1.016, gear: 0.506 },
+} as const;
+
+/** What the strip's two pills need across, in em of the pills' font, for the buttons it renders. */
+export function topbarPillsEm(shows: { present: boolean; undo: boolean; play: boolean; sync: boolean }): number {
+  const P = TOPBAR_PILL;
+  const I = P.icon;
+  // While presenting the strip is Play alone.
+  if (shows.present) return 2 * P.end + I.play;
+  const left = 2 * P.end + 2 * I.chevron + I.home + 4 * P.padLeftPill;
+  /** Each button's [before, icon, after] in order; the pill's ends replace the outer two. */
+  const row: [number, number, number][] = [];
+  if (shows.undo) row.push([P.end, I.undo, P.undoPad], [P.undoPad, I.redo, P.beforeRule]);
+  const plain = (icon: number) => row.push([P.padRightPill, icon, P.padRightPill]);
+  if (shows.play) plain(I.play);
+  plain(I.sidebar);
+  plain(I.eye);
+  plain(I.prompt);
+  if (shows.sync) row.push([P.cloudBefore, I.cloud, P.cloudAfter]);
+  plain(I.gear);
+  if (shows.undo) row[2][0] = P.afterRule;
+  row[0][0] = P.end;
+  row[row.length - 1][2] = P.end;
+  return left + row.reduce((sum, [a, icon, b]) => sum + a + icon + b, 0);
+}
+
+/** How much larger mobile draws the pills than the desktop, whose sizes are a pointer's: from 420 CSS px
+ * of window the icons are as tall as the strip's old ones (0.70em of the strip) and 34 px apart at the
+ * default font; below it (a phone held upright, Slide Over) 30 px apart, the old strip's own pitch, so
+ * the drilled title keeps the room it had. The strip's 44 px, not the pill, is the finger's target. */
+export const TOPBAR_TOUCH_SCALE = 1.35;
+export const TOPBAR_TOUCH_SCALE_NARROW = 1.18;
+export function topbarTouchScale(width: number): number {
+  return width >= UNDO_MIN_WIDTH ? TOPBAR_TOUCH_SCALE : TOPBAR_TOUCH_SCALE_NARROW;
+}
+
+/** The TopBar's scale, capped so its pills (`pillsEm` ems of the strip across, both together) and the
+ * strip's insets fit across `width` (Phase 13, D13.2). The title (`flex: 1; min-width: 0`) gives way
+ * first, so nothing is reserved for it: at the default font the cap never binds on any phone, and where
+ * it binds the drilled title is the first thing to go. `padLeft` is the strip's left inset —
  * `max(14px, --pf-wc-left)` on mobile. */
-export function topbarFitScale(scale: number, width: number, buttons: number, padLeft: number): number {
-  const fixed = padLeft + TOPBAR_PAD_RIGHT_PX + 2 * TOPBAR_GROUP_GAP_PX + TOPBAR_BTN_GAP_PX * Math.max(0, buttons - 2);
-  return fitScale(scale, width - fixed, buttons * TOPBAR_BTN_EM);
+export function topbarFitScale(scale: number, width: number, pillsEm: number, padLeft: number): number {
+  return fitScale(scale, width - (padLeft + TOPBAR_PAD_RIGHT_PX + 2 * TOPBAR_GROUP_GAP_PX), pillsEm);
 }
 
 /** Phase 12's width rule for the TopBar's Undo / Redo, decided in JS so the fit's count and the

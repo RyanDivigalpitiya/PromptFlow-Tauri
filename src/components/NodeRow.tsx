@@ -358,7 +358,7 @@ export interface NodeRowProps {
   isDragDimmed: boolean;
   /** The Project Tracker's chip before the label (step 2.3) — PROJECT, STAGE n or PHASE n — or
    * null: a node that is none of the three (a dormant flag included) and every row on a page
-   * that draws no tracker UI. Read by OutlineView from `trackerChipOf` (state/tracker.ts), which
+   * that draws no chips. Read by OutlineView from `trackerChipOf` (state/tracker.ts), which
    * derives once per structure version and interns each chip, so a row re-renders only when its
    * own chip changes. */
   trackerChip: TrackerChipModel | null;

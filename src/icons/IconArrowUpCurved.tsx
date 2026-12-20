@@ -1,7 +1,7 @@
 // @sparc-design-system icon=Arrows/Arrow-Up-Curved.svg sha=f8466db role=adopted
 // Copied from SPARC_DESIGN_SYSTEM — tune it there, then re-adopt; do not edit this copy in place.
 // Converted from SPARC_DESIGN_SYSTEM/assets/Icons/Arrows/Arrow-Up-Curved.svg: a rounded chevron
-// pointing UP; the TopBar's Back and Forward in the desktop's left pill turn it a quarter each way
+// pointing UP; the TopBar's Back and Forward in its left pill turn it a quarter each way
 // at the call site (styles.css `.tb-ico-back` / `.tb-ico-fwd`; Ryan's 2026-12-19 toolbar mockup).
 // Fill-only — its one hard-coded fill (#202020) is `currentColor`, so the button's colour paints
 // it. The asset's own viewBox (9 × 6, NOT square: wider than tall) is kept and its `width` /

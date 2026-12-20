@@ -1325,8 +1325,6 @@ slide_card() {
   done
   inconclusive "$label: iOS's slide-to-type card would not go (its Continue tapped twice)"
 }
-# rows_ctl — the visible node rows' controls from the dump (`touch.rowControls`, sorted by top).
-row_ctl() { jq -c --arg id "$1" '[.touch.rowControls[] | select(.id == $id)][0] // empty' "$BASE/dom.json"; }
 # edit_row ID LABEL — a finger at the end of a row's text (its text box's right edge, its middle):
 # the soft keyboard up (a SOFT kb record), else INCONCLUSIVE.
 edit_row() {
@@ -1350,9 +1348,9 @@ empties() { sq "select count(*) from nodes where text = ''"; }
 # every turn of the open Duo armed G4-1 on a lone hide, and only a keyboard frame coming back inside the
 # grace kept the edit). `pose open,portrait`, the isolation, the inner calibration, the hardware reading
 # forced to "none" (`kb-gc-none`: G4-1 can arm, as on the real Duo); the in-grid sidebar opened by a
-# finger (the regular-width preference); a finger on a row's text (the soft keyboard up; the
-# slide-to-type card dismissed), then on that row's + (rowActionsKeepCaret): a NEW EMPTY row, the caret
-# in it, the keyboard still up. Then:
+# finger (the regular-width preference); a finger at the end of a row's text (the soft keyboard up; the
+# slide-to-type card dismissed), then on the soft keyboard's Return (`return_key`; the row's + until Ryan
+# took it off the iPhone, 2026-12-04): a NEW EMPTY row, the caret in it, the keyboard still up. Then:
 #   (1) `pose closed` (180 → 0) mid-edit: no kb-end "ended"; the new empty row still in the store and
 #       still the focused editor; the pane CLOSED, never the drawer over the keyboard (D15.4, D13.27);
 #   (2) `pose open,portrait` (0 → 180): the same, and the sidebar back (the preference, D15.4);
@@ -1365,8 +1363,21 @@ empties() { sq "select count(*) from nodes where text = ''"; }
 #   (5) a sheet across the switch (D15.4: restyled in place): `stage-sheet` at 867 (centred); `pose
 #       closed`: the SAME sheet element, filling the page; `pose open,portrait`: the same, centred.
 # Every kb / kb-end record across each move is in the evidence (`sinceResize` beside `since`); no crash.
+# return_key LABEL — a finger on the soft keyboard's Return with the inner display held wide: 0.857 across
+# and 0.85 down the keyboard's own frame (the last [pf-kb] trace's `raw`, screen pt; read off the check's
+# 07-wide-keyboard shot), through the panel's fixed map — it is a system key, not the page's.
+return_key() {
+  local label=$1 line x y r
+  line=$(kb_line 0 any) || inconclusive "$label: no keyboard trace to aim the soft keyboard's Return from"
+  x=$(jq '(.raw | split(",") | map(tonumber)) as $r | $r[0] + $r[2] * 0.857' <<<"$line")
+  y=$(jq '(.raw | split(",") | map(tonumber)) as $r | $r[1] + $r[3] * 0.85' <<<"$line")
+  # shellcheck disable=SC2046
+  r=$(python3 "$H" screen-ratio "$x" "$y" $(jq -r '.screen' <<<"$line" | tr ',' ' ')) || inconclusive "$label: the soft keyboard's Return maps off the inner display"
+  record "$label: a finger on the soft keyboard's Return at screen ($x, $y), ratios ($r)"
+  sk_on inner "tap:$r" >/dev/null
+}
 g_keep_state() {
-  local id rows e0 e1 c0 c1 rc newid n l end ofs0 a top0 s0 s1
+  local id rows e0 e1 c0 c1 newid n l end ofs0 a top0 s0 s1
   trap 'gc_override real >/dev/null 2>&1 || true' EXIT
   pose open,portrait
   isolate
@@ -1386,13 +1397,12 @@ g_keep_state() {
   slide_card inner "keep-state, the inner display's first keyboard"
   dump
   e0=$(empties); c0=$(sq 'select count(*) from nodes')
-  rc=$(row_ctl "$id" | jq -c '.add // empty')
-  tap_rect "$rc" "row $id's + (it is being edited)"
+  return_key "staging"
   sleep 1.2
   dump
   newid=$(dj .phone.focusId); e1=$(empties); c1=$(sq 'select count(*) from nodes')
   { [ "$newid" != "$id" ] && [ "$newid" != null ] && [ "$c1" = $((c0 + 1)) ] && [ "$e1" = $((e0 + 1)) ] && [ "$(sq "select count(*) from nodes where id = '$newid' and text = ''")" = 1 ] && [ "$(dj .phone.active)" = editor ] && soft_up; } \
-    || inconclusive "staging: row $id's + made no new EMPTY row with the caret in it and the keyboard up (focus $newid, nodes $c0 → $c1, empty rows $e0 → $e1, active $(dj .phone.active))"
+    || inconclusive "staging: the soft keyboard's Return in row $id made no new EMPTY row with the caret in it and the keyboard up (focus $newid, nodes $c0 → $c1, empty rows $e0 → $e1, active $(dj .phone.active))"
   step record "staged: a NEW EMPTY row $newid (after $id) in edit, the soft keyboard up, the in-grid sidebar open at $(djc .phone.inner); empty rows $e0 → $e1"
   shot 06-edit-open inner
   # (1) close mid-edit

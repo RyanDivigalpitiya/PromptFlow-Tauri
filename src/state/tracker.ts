@@ -94,11 +94,19 @@ export function chipFor(role: EffectiveRole | undefined): TrackerChip | null {
   return chip;
 }
 
-/** The chip node `id` draws on this page: none at all where the page draws no tracker UI (the
- * iPhone, D10 / D20: `caps.projectTracker` is false there, and nothing is derived), else its
- * effective role's. The one reader for the outline's rows and the drag ghost. */
+/** Whether this page draws the outliner's chips NOW: every page with the tracker's UI, and a phone page
+ * while it is in the regular width class (700 px and up: the iPhone Duo unfolded and held wide; Ryan,
+ * 2026-12-19) — narrower than that it has no width to spend on them. Live, from the media query the
+ * layout itself reads; OutlineView renders again when the page crosses the line. */
+export function trackerChipsShown(): boolean {
+  return caps.projectTracker || (caps.trackerChipsWhenWide && widthClass() === "regular");
+}
+
+/** The chip node `id` draws on this page: none at all where the page draws no chips
+ * (`trackerChipsShown`: the iPhone below the width line, D10 / D20 — nothing is derived there), else
+ * its effective role's. The one reader for the outline's rows and the drag ghost. */
 export function trackerChipOf(id: string): TrackerChip | null {
-  if (!caps.projectTracker) return null;
+  if (!trackerChipsShown()) return null;
   return chipFor(currentTracker().roles.get(id));
 }
 

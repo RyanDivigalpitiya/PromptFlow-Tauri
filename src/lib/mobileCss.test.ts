@@ -411,8 +411,10 @@ describe("the phone's sheets and the heads' ✕ win by file order (Phase 13.1, D
 
   it("(d) …and declares its --cell-* on the same box as Phase 11's rule for the TopBar's .bar-btn (both on the element, or both on ::before)", () => {
     const p11 = STYLES.filter((r) => declaresCell(r) && r.selectors.some((x) => /\.topbar\s+\.bar-btn/.test(x)));
-    expect(p11.length).toBe(1);
+    // The button's, and the two that reach out from a pill's ends (its first and last button).
+    expect(p11.length).toBe(3);
     const p11Before = p11[0].selectors.every(onBefore);
+    for (const r of p11) expect(r.selectors.every(onBefore)).toBe(p11Before);
     const ours = STYLES.filter((r) => declaresCell(r) && r.selectors.some((x) => /\.(settings-head|tpl-head)\b/.test(x)));
     expect(ours.length).toBe(3);
     for (const r of ours) for (const x of r.selectors) expect(onBefore(x), `${where(r)}: on the other box from Phase 11's`).toBe(p11Before);

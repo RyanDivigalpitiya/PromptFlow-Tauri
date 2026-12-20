@@ -1,7 +1,7 @@
 // @sparc-design-system icon=PromptFlow/Sidebar-Closed.svg sha=b4598f4 role=adopted
 // Copied from SPARC_DESIGN_SYSTEM — tune it there, then re-adopt; do not edit this copy in place.
 // Converted from SPARC_DESIGN_SYSTEM/assets/Icons/PromptFlow/Sidebar-Closed.svg: the TopBar's
-// focus-sidebar button while the pane is SHUT, in the desktop's right pill (Ryan's 2026-12-19
+// focus-sidebar button while the pane is SHUT, in the TopBar's right pill (Ryan's 2026-12-19
 // toolbar mockup; `IconSidebarOpen` while it shows). Fill-only — its one hard-coded fill (#FFFFFF)
 // is `currentColor`, so the button's colour paints it. The asset's own viewBox (16 × 16, square) is
 // kept and its `width` / `height` (px) dropped, so the caller sizes it. Dropped: the `<title>` (an

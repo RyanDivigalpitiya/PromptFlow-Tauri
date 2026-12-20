@@ -83,10 +83,6 @@ export const caps: Readonly<{
   /** `100vh` is not the page's height (iOS: it is the WKWebView's frame, safe-area insets
    * included), so `--pf-vh` on `<html>` carries the page's own (`innerHeight`). */
   layoutViewportHeight: boolean;
-  /** The TopBar's Settings gear is drawn (an SVG on its neighbours' 14-unit grid), not the
-   * ⚙ glyph: iOS draws a bare ⚙ as the colour emoji, and its text form falls back to a font
-   * smaller and lower than the neighbour icons (V5). The Mac keeps its text ⚙. */
-  drawnGear: boolean;
   /** `<html data-pointer>` follows the last press's pointer kind. */
   pointerWatch: boolean;
   /** The text surfaces carry the iOS keyboard's traits — smart punctuation, autocorrect,
@@ -152,7 +148,7 @@ export const caps: Readonly<{
    * caret at its old start. */
   carrySelection: boolean;
   /** The TopBar and its sync popover are capped by the window's width (Phase 13, D13.2, D13.4):
-   * `topbarFitScale` over the buttons the strip renders and its left inset, and `syncPopoverScale`,
+   * `topbarFitScale` over what the strip's two pills need and its left inset, and `syncPopoverScale`,
    * so at a large font the strip's buttons shrink just enough that the gear stays on screen. Mobile,
    * not phone: an iPad window in Slide Over or a narrow split is as narrow as a phone. The Mac keeps
    * the font's own scale (its traffic lights fix the strip's midline). */
@@ -209,13 +205,6 @@ export const caps: Readonly<{
    * regular-width iPad window) and the finger cells laid over them, and takes only the new icons —
    * the pill there waits for Ryan's word. */
   rowActionsPill: boolean;
-  /** The TopBar's buttons sit in two pills (Ryan's 2026-12-19 toolbar mockup): ‹ › ⌂ on the left —
-   * Home always drawn, inert at the outline's root — and Play, the focus sidebar, hide-completed,
-   * Templates and Settings on the right, each the SPARC Design System's icon; the sidebar and the
-   * eye change ICON with their state (open / shut, hidden / shown) rather than colour, and Play
-   * turns #0055FF while presenting. The desktop only: mobile's strip (fitted to the window,
-   * Undo / Redo, the iPadOS window controls) is as it was. */
-  toolbarPills: boolean;
   /** The trailing actions MAY sit a finger pitch apart (gate 4's G4-3): on the iPad
    * (`data-idiom="pad"`) — and then only in a regular-width window, which `useSpacedRowActions`
    * answers. When they do, +, zoom and ⋯, and a parent's chevron before them, sit 44 pt apart
@@ -266,10 +255,16 @@ export const caps: Readonly<{
    * Project, Stage and Phase (D7 — the Mac's NSMenu always has them; the in-app menu asks
    * `row_menu_spec` for them with this answer, since the store cannot tell an iPad from an iPhone),
    * the outliner's PROJECT / STAGE n / PHASE n chips, and the tracker pane and Presentation Mode. The
-   * desktop and the iPad, at any width; never the iPhone, which gets no new UI and only carries the
-   * data (D20). Where the pane itself shows is narrower: on the iPad only in a regular-width window
+   * desktop and the iPad, at any width; never the iPhone, which only carries the data (D20) but for the
+   * chips alone on a wide page (`trackerChipsWhenWide`). Where the pane itself shows is narrower: on the iPad only in a regular-width window
    * (D9), decided at the pane. */
   projectTracker: boolean;
+  /** The outliner's PROJECT / STAGE n / PHASE n chips ALONE, on a phone page in the regular width class
+   * (Ryan, 2026-12-19: the iPhone Duo unfolded and held wide, 867 px): every other phone page is too
+   * narrow to spend the width, and the rest of the tracker's UI stays off the phone (D20). This says
+   * the device MAY; `trackerChipsShown` (state/tracker.ts) is the live answer, and OutlineView renders
+   * again when the page crosses the line. */
+  trackerChipsWhenWide: boolean;
   /** An edit that a gesture ends with the caret going NOWHERE moves the caret to a neighbouring row
    * instead (Ryan, 2026-12-18: the caret always lives somewhere, Escape is the one way to put it
    * away): ⌘4 makes the row a divider and the caret goes to the row below (else above,
@@ -295,7 +290,6 @@ export const caps: Readonly<{
   contextRowMenu: mobile,
   windowChromeInsets: mobile,
   layoutViewportHeight: mobile,
-  drawnGear: mobile,
   pointerWatch: mobile,
   keyboardTraits: mobile,
   nativeKeyBridge: mobile,
@@ -320,13 +314,13 @@ export const caps: Readonly<{
   menuPin: mobile,
   rowActionsKeepCaret: mobile,
   rowActionsPill: !mobile,
-  toolbarPills: !mobile,
   spacedRowActions: mobile && idiom === "pad",
   hideKeyEndsEdit: mobile,
   displayMoveKeepsEdit: mobile && idiom === "phone",
   outlineAnchor: mobile && idiom === "phone",
   caretFollowSettles: mobile,
   projectTracker: idiom !== "phone",
+  trackerChipsWhenWide: mobile && idiom === "phone",
   caretRehomes: !mobile,
 });
 

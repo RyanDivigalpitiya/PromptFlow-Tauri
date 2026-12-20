@@ -1,7 +1,7 @@
 // @sparc-design-system icon=PromptFlow/Home.svg sha=b4598f4 role=adopted
 // Copied from SPARC_DESIGN_SYSTEM — tune it there, then re-adopt; do not edit this copy in place.
 // Converted from SPARC_DESIGN_SYSTEM/assets/Icons/PromptFlow/Home.svg: the TopBar's Home, last in
-// the desktop's left pill (Ryan's 2026-12-19 toolbar mockup). Fill-only — its one hard-coded fill
+// the TopBar's left pill (Ryan's 2026-12-19 toolbar mockup). Fill-only — its one hard-coded fill
 // (#FFFFFF) is `currentColor`, and the group's baked `opacity="0.5"` (the mockup's resting grey) is
 // dropped: the button's colour (styles.css `.tb-pill`) paints that grey, so hover can brighten it.
 // The asset's own viewBox (15 × 15, square) is kept and its `width` / `height` (px) dropped, so the

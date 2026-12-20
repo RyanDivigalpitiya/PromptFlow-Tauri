@@ -5,23 +5,16 @@ import { IconCopy } from "../icons/IconCopy";
 import { IconTrash } from "../icons/IconTrash";
 import type { NodeKind } from "../lib/types";
 
-/** The glyphs of the bottom bars (the keyboard toolbar, Phase 12.1; the selection bar, 12.3) and
- * the TopBar's Undo / Redo (12.5). Drawn on the TopBar's 14-unit grid with its 1.1 stroke and round
- * caps, as `DockGlyph`, `TemplatesGlyph` and `GearGlyph` are, so the bars read as the same family;
- * Move and Complete are the SPARC Design System's own icons (`src/icons/`, adopted). Without a
- * `size` a glyph fills the bars' 1.25em glyph box (`.strip-glyph`, ActionStrip.css); with one (the
- * TopBar) it is that many px square, like its neighbours. Every glyph is `aria-hidden`: the button
- * carries the label. */
-
-type GlyphSize = { size?: number };
+/** The glyphs of the bottom bars (the keyboard toolbar, Phase 12.1; the selection bar, 12.3), drawn on
+ * one 14-unit grid with a 1.1 stroke and round caps, so the bars read as one family; Move and Complete
+ * are the SPARC Design System's own icons (`src/icons/`, adopted). Each fills the bars' 1.25em glyph
+ * box (`.strip-glyph`, ActionStrip.css) and is `aria-hidden`: the button carries the label. */
 
 /** One glyph's SVG on the 14-unit grid: stroked in the button's colour. */
-function Grid({ size, children }: GlyphSize & { children: ReactNode }) {
+function Grid({ children }: { children: ReactNode }) {
   return (
     <svg
-      className={size === undefined ? "strip-glyph" : undefined}
-      width={size}
-      height={size}
+      className="strip-glyph"
       viewBox="0 0 14 14"
       fill="none"
       stroke="currentColor"
@@ -36,9 +29,9 @@ function Grid({ size, children }: GlyphSize & { children: ReactNode }) {
 }
 
 /** Outdent (⇧Tab), ⇤-style: an arrow back to a rule at the left. */
-export function OutdentGlyph(p: GlyphSize) {
+export function OutdentGlyph() {
   return (
-    <Grid {...p}>
+    <Grid>
       <path d="M2.4 3 V11" />
       <path d="M12 7 H5" />
       <path d="M7.8 4.2 L5 7 L7.8 9.8" />
@@ -47,9 +40,9 @@ export function OutdentGlyph(p: GlyphSize) {
 }
 
 /** Indent (Tab), ⇥-style: an arrow on to a rule at the right. */
-export function IndentGlyph(p: GlyphSize) {
+export function IndentGlyph() {
   return (
-    <Grid {...p}>
+    <Grid>
       <path d="M11.6 3 V11" />
       <path d="M2 7 H9" />
       <path d="M6.2 4.2 L9 7 L6.2 9.8" />
@@ -125,9 +118,9 @@ export function TrashGlyph() {
 
 /** Fold into a prompt (the selection bar, 12.3; ⌘3 over a block): a prompt's bar beside the two
  * short lines it collects. */
-export function FoldGlyph(p: GlyphSize) {
+export function FoldGlyph() {
   return (
-    <Grid {...p}>
+    <Grid>
       <path d="M3 2.4 V11.6" strokeWidth="1.8" />
       <path d="M6.6 4.8 H11.6" />
       <path d="M6.6 9.2 H11.6" />
@@ -137,9 +130,9 @@ export function FoldGlyph(p: GlyphSize) {
 
 /** Zoom in (the iPhone's keyboard toolbar, 2026-12-04): the row's own zoom glyph — two text lines
  * feeding an L-shaped arrow — redrawn on the 14-unit grid. */
-export function ZoomGlyph(p: GlyphSize) {
+export function ZoomGlyph() {
   return (
-    <Grid {...p}>
+    <Grid>
       <path d="M6.4 3.4 H12" />
       <path d="M6.4 6.2 H10" />
       <path d="M3 2.6 V7.4 A2.6 2.6 0 0 0 5.6 10 H10" />
@@ -149,9 +142,9 @@ export function ZoomGlyph(p: GlyphSize) {
 }
 
 /** Paste (the iPhone's keyboard toolbar, 2026-12-04): a clipboard — a board with its clip. */
-export function PasteGlyph(p: GlyphSize) {
+export function PasteGlyph() {
   return (
-    <Grid {...p}>
+    <Grid>
       <path d="M4.8 2.6 H3.4 V12.4 H10.6 V2.6 H9.2" />
       <path d="M5.2 1.6 H8.8 V3.6 H5.2 Z" />
       <path d="M5.4 7 H8.6" />
@@ -161,9 +154,9 @@ export function PasteGlyph(p: GlyphSize) {
 }
 
 /** Pin to Focus (the iPhone's keyboard toolbar): a push pin; filled while the row is pinned. */
-export function PinGlyph({ pinned, ...p }: GlyphSize & { pinned: boolean }) {
+export function PinGlyph({ pinned }: { pinned: boolean }) {
   return (
-    <Grid {...p}>
+    <Grid>
       <path d="M5 1.8 H9 M5.8 1.8 V5.6 L3.6 8.2 H10.4 L8.2 5.6 V1.8" fill={pinned ? "currentColor" : "none"} />
       <path d="M7 8.2 V12.4" />
     </Grid>
@@ -171,9 +164,9 @@ export function PinGlyph({ pinned, ...p }: GlyphSize & { pinned: boolean }) {
 }
 
 /** Add note (the iPhone's keyboard toolbar): a sheet with a folded corner and two lines. */
-export function NoteGlyph(p: GlyphSize) {
+export function NoteGlyph() {
   return (
-    <Grid {...p}>
+    <Grid>
       <path d="M3 1.8 H8.4 L11 4.4 V12.2 H3 Z" />
       <path d="M8.4 1.8 V4.4 H11" />
       <path d="M5 7 H9" />
@@ -186,9 +179,9 @@ export function NoteGlyph(p: GlyphSize) {
  * from y 2.8 to 11.2, so with the 1.1 round stroke the ink covers 2.25 to 11.75 — centred by ink,
  * not by the 14-unit box, as its neighbours are (Phase 12 review R1: drawn 0.6 lower, it sat about
  * a pixel below them). */
-export function UndoGlyph(p: GlyphSize) {
+export function UndoGlyph() {
   return (
-    <Grid {...p}>
+    <Grid>
       <path d="M5 2.8 L2.4 5.4 L5 8" />
       <path d="M2.4 5.4 H8.6 A2.9 2.9 0 0 1 8.6 11.2 H6.2" />
     </Grid>
@@ -196,9 +189,9 @@ export function UndoGlyph(p: GlyphSize) {
 }
 
 /** Redo (⇧⌘Z): a hooked arrow forward — Undo mirrored, its ink centred the same way. */
-export function RedoGlyph(p: GlyphSize) {
+export function RedoGlyph() {
   return (
-    <Grid {...p}>
+    <Grid>
       <path d="M9 2.8 L11.6 5.4 L9 8" />
       <path d="M11.6 5.4 H5.4 A2.9 2.9 0 0 0 5.4 11.2 H7.8" />
     </Grid>
@@ -208,9 +201,9 @@ export function RedoGlyph(p: GlyphSize) {
 /** New line (⇧Enter; Phase 13, design-p13 §4.1.8): the return arrow — a stroke down from the top
  * right, then back to the left with its head. Its INK is centred on the grid's middle (7) both ways,
  * as Undo's is: the strokes run from x 3 to 11.2 and y 3.4 to 10.6. */
-export function NewLineGlyph(p: GlyphSize) {
+export function NewLineGlyph() {
   return (
-    <Grid {...p}>
+    <Grid>
       <path d="M11.2 3.4 V8 H3" />
       <path d="M5.6 5.4 L3 8 L5.6 10.6" />
     </Grid>
@@ -218,9 +211,9 @@ export function NewLineGlyph(p: GlyphSize) {
 }
 
 /** Hide keyboard (Dismiss): a keyboard's outline over a down chevron. */
-export function HideKeyboardGlyph(p: GlyphSize) {
+export function HideKeyboardGlyph() {
   return (
-    <Grid {...p}>
+    <Grid>
       <rect x="1.4" y="1.6" width="11.2" height="7" rx="1.3" />
       <path d="M3.7 4 H4.1 M6.8 4 H7.2 M9.9 4 H10.3" strokeWidth="1.2" />
       <path d="M4.8 6.4 H9.2" />

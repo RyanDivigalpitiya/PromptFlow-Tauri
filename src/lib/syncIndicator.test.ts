@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { SyncPhase, SyncStatus } from "../state/sync";
-import { indicatorView } from "./syncIndicator";
+import { indicatorIcon, indicatorView } from "./syncIndicator";
 
 const base: SyncStatus = {
   configured: true,
@@ -50,7 +50,6 @@ describe("indicatorView — the Mac", () => {
                   if (want === null) expect(got.show).toBe(false);
                   else {
                     expect(got.show).toBe(true);
-                    expect(got.slash).toBe(want.trouble);
                     expect(got.variant).toBe(want.trouble ? "trouble" : "kept");
                     expect(got.dot).toBe(want.dot);
                     expect(got.label).toBe(want.label);
@@ -69,9 +68,9 @@ describe("indicatorView — mobile", () => {
 
   it("is a quiet cloud in each ordinary state, and red only for trouble", () => {
     const v = (p: SyncPhase, s: Partial<SyncStatus>) => indicatorView(p, { ...base, ...s }, true);
-    expect([v("unconfigured", { configured: false }).variant, v("unconfigured", {}).slash]).toEqual(["unpaired", false]);
-    expect([v("joined", {}).variant, v("joined", {}).slash]).toEqual(["ok", false]);
-    expect([v("joined", { configured: false }).variant, v("joined", { configured: false }).slash]).toEqual(["off", true]);
+    expect(v("unconfigured", { configured: false }).variant).toBe("unpaired");
+    expect(v("joined", {}).variant).toBe("ok");
+    expect(v("joined", { configured: false }).variant).toBe("off");
     expect(v("joined", { failures: 1 }).variant).toBe("ok");
     expect(v("joined", { failures: 2 }).variant).toBe("trouble");
     expect(v("joined", { blockedDeletes: 62 }).variant).toBe("trouble");
@@ -84,5 +83,34 @@ describe("indicatorView — mobile", () => {
     expect(k.dot).toBe(true);
     expect(k.label).toBe("Sync · 2 sync conflicts kept — see Settings ▸ Sync");
     expect(indicatorView("joined", base, true).dot).toBe(false);
+  });
+});
+
+describe("indicatorIcon — the SPARC Design System's cloud for each state (Ryan, 2026-12-19)", () => {
+  const icon = (p: SyncPhase, st: Partial<SyncStatus>, mobile = true) => {
+    const status = { ...base, ...st };
+    return indicatorIcon(indicatorView(p, status, mobile), status);
+  };
+
+  it("ticks the cloud only once this device has synced since the app opened", () => {
+    expect(icon("joined", { lastSyncedAt: 1 })).toBe("successful");
+    expect(icon("joined", { lastSyncedAt: 1, failures: 1 })).toBe("successful"); // one is a dropped request
+    expect(icon("joined", { lastSyncedAt: null })).toBe("cloud");
+    expect(icon("joined", { lastSyncedAt: 1, configured: false })).toBe("cloud");
+    expect(icon("unconfigured", { configured: false })).toBe("cloud");
+  });
+
+  it("crosses it for trouble, even with something kept, and warns for kept text alone", () => {
+    expect(icon("joined", { lastSyncedAt: 1, failures: 2 })).toBe("failure");
+    expect(icon("joined", { lastSyncedAt: 1, failures: 2, conflicts: 3 })).toBe("failure");
+    expect(icon("joined", { blockedDeletes: 62 })).toBe("failure");
+    expect(icon("needsAttention", {})).toBe("failure");
+    expect(icon("joined", { lastSyncedAt: 1, conflicts: 1 })).toBe("warning");
+    expect(icon("joined", { conflicts: 1, configured: false })).toBe("warning");
+  });
+
+  it("is the same two on the Mac, where nothing else shows", () => {
+    expect(icon("seeded", { failures: 2 }, false)).toBe("failure");
+    expect(icon("seeded", { conflicts: 1 }, false)).toBe("warning");
   });
 });

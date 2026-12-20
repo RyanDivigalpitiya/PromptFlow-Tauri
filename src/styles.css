@@ -383,47 +383,13 @@ body {
   opacity: 0.3;
 }
 
-/* The ‹ › ⌂ glyph ink sits low in its em box; lift it so the ink centers on the
-   traffic-light midline. Padding (not transform) keeps the hover pill centered. */
-.topbar-left .bar-btn {
-  padding-bottom: 0.1875em;
-}
-
-/* The Home button is an SVG icon (not a text glyph), so it needs no ink lift — it
-   flex-centers like the right-side SVG buttons. */
-.topbar-left .bar-btn.home {
-  padding-bottom: 0;
-}
-
 .bar-btn.active {
   color: var(--accent);
 }
 
-/* Presentation Mode's Play (Project Tracker plan step 5.1, TopBar.tsx): pressed while presenting — the
-   accent, as every pressed TopBar button is, and its triangle filled (pt.css `.pf-btn.on .ic-play`). */
-.bar-btn.active .play-glyph {
-  fill: currentColor;
-}
-
-/* Play's colour as pt.css's `.pf-btn` gives it (the Phase 5 review): 200 ms `ease` at rest, at once under the
-   pointer (instant in, fade out); and pressed, the accent under the pointer too — the mockup's `.pf-btn.on` comes after
-   `.pf-btn:hover` at equal weight, where here `.bar-btn:hover` outranks `.bar-btn.active`. Play only: the other TopBar
-   buttons are as they shipped. A finger's sticky :hover rests as before (the `data-finger` rules below). */
-.bar-btn:has(.play-glyph) {
-  transition: color 200ms ease;
-}
-
-.bar-btn:has(.play-glyph):hover:not(:disabled) {
-  transition-duration: 0s;
-}
-
-.bar-btn.active:has(.play-glyph):hover:not(:disabled) {
-  color: var(--accent);
-}
-
-/* ---------- The desktop TopBar's PILLS (`caps.toolbarPills`) ----------
-   Ryan's 2026-12-19 toolbar mockup (Claude/working-memory/phase-specs/topbar-mockup-2026-12-19.png,
-   beside the repo): ‹ › ⌂ in a pill on the left, Play, the focus sidebar, hide-completed, Templates
+/* ---------- The TopBar's PILLS ----------
+   Ryan's 2026-12-19 toolbar mockups (Claude/working-memory/phase-specs/topbar-mockup-2026-12-19.png,
+   then mobile-topbar-mockup-2026-12-19.png, beside the repo; mobile's part is the block after this one): ‹ › ⌂ in a pill on the left, Play, the focus sidebar, hide-completed, Templates
    and Settings in a pill on the right, both the row pill's white wash of 0.05, fully rounded, on the
    traffic lights' line, drawn with the SPARC Design System's icons. Sizes in the strip's em, which
    rides ⌘+/⌘− (`topbarScale`), measured off the mockup against the old icons in the same shot (a
@@ -438,9 +404,13 @@ body {
    over 200ms. A pressed state is an ICON, not a colour: Sidebar-Open / -Closed, Eye-Hidden / -Visible
    (`.active` stays on the buttons for their state, painted as at rest), except Play, #0055FF while
    presenting (the mockup's blue). An inert button (‹ › with no history, ⌂ at the root) is white at
-   0.2. The sync indicator, when it shows, keeps its own red or dim. The left pill sits 8px from the
-   strip's 84px traffic-light inset (the mockup's 92). */
+   0.2. The sync indicator, when it shows, keeps its own red or amber. The left pill sits 8px from the
+   strip's 84px traffic-light inset (the mockup's 92). Every em is of the PILL's own font, which is the
+   strip's on the desktop and larger on mobile (`topbarTouchScale`, lib/chromeFit.ts, which also holds
+   these widths for the window fit: chromeFit.test.ts reads them back from here). */
 .tb-pill {
+  --tb-ink: rgba(255, 255, 255, 0.5);
+  --tb-ink-primary: #fff;
   --tb-icon: 0.52em;
   --tb-pad-y: 0.167em;
   --tb-pad-x: 0.52em;
@@ -468,7 +438,7 @@ body {
 }
 
 .topbar .tb-pill .bar-btn:not(.sync-indicator) {
-  color: rgba(255, 255, 255, 0.5);
+  color: var(--tb-ink);
 }
 
 .topbar .tb-pill .bar-btn:first-child {
@@ -480,7 +450,7 @@ body {
 }
 
 .topbar .tb-pill .bar-btn.tb-primary {
-  color: #fff;
+  color: var(--tb-ink-primary);
 }
 
 .topbar .tb-pill .bar-btn:not(.sync-indicator):hover:not(:disabled) {
@@ -497,6 +467,87 @@ body {
 .topbar .tb-pill .bar-btn.tb-play.active,
 .topbar .tb-pill .bar-btn.tb-play.active:hover:not(:disabled) {
   color: #0055ff;
+}
+
+/* The sync indicator, in the SPARC Design System's clouds (`indicatorIcon`, lib/syncIndicator.ts): the
+   ticked one in the pill's ink, a plain one — off, not paired, not synced yet — dimmer, the amber
+   warning while the conflicts list holds something, the crossed one red for trouble. Wide and light at
+   its ends, it takes less room on either side than the solid icons (the mockup). */
+.topbar .tb-pill .sync-indicator {
+  padding-inline: 0.42em 0.28em;
+}
+
+.topbar .tb-pill .sync-cloud-successful {
+  color: var(--tb-ink);
+}
+
+.topbar .tb-pill .sync-cloud-successful:hover {
+  color: #fff;
+  transition-duration: 0s;
+}
+
+.topbar .tb-pill .sync-cloud-cloud {
+  color: rgba(255, 255, 255, 0.4);
+}
+
+.topbar .tb-pill .sync-cloud-warning {
+  color: #ff9300;
+}
+
+.topbar .tb-pill .sync-cloud-failure {
+  color: #ff8f8f;
+}
+
+/* ---------- Mobile's pills (Ryan's 2026-12-19 mobile toolbar mockup) ----------
+   The desktop's, larger (above), with Undo, Redo and a thin rule first on the right, and every icon the
+   mockup's one #D6D6D6: there is no pointer at rest over a finger's strip for a brighter pair to lead. */
+:root[data-platform="mobile"] .tb-pill {
+  --tb-ink: #d6d6d6;
+  --tb-ink-primary: #d6d6d6;
+}
+
+:root[data-platform="mobile"] .topbar-left .tb-pill {
+  margin-left: 0; /* the strip's own inset clears the window controls; there are no traffic lights */
+}
+
+.topbar .tb-pill .tb-undo {
+  padding-right: 0.45em;
+}
+
+.topbar .tb-pill .tb-redo {
+  padding-inline: 0.45em 0.9em;
+}
+
+/* The rule between Redo and the rest: no width of its own, so the two buttons beside it still tile the
+   pill and it takes no press. */
+.tb-rule {
+  position: relative;
+  flex: none;
+  width: 0;
+}
+
+.tb-rule::after {
+  content: "";
+  position: absolute;
+  top: 50%;
+  left: 0;
+  width: max(1px, 0.031em);
+  height: 0.427em;
+  transform: translate(-50%, -50%);
+  background: rgba(255, 255, 255, 0.16);
+  pointer-events: none;
+}
+
+.topbar .tb-pill .tb-rule + .bar-btn {
+  padding-left: 0.92em;
+}
+
+/* Undo and Redo with nothing to do: `aria-disabled`, never `disabled`, whose press would blur the row
+   being edited (12.5, TopBar.tsx `UndoRedo`). They look and stay as every inert button of the pill. */
+.topbar .tb-pill .bar-btn[aria-disabled="true"],
+.topbar .tb-pill .bar-btn[aria-disabled="true"]:hover:not(:disabled) {
+  color: rgba(255, 255, 255, 0.2);
+  cursor: default;
 }
 
 /* Each icon's box, sized so its INK is the heights above (see each Icon*.tsx for its viewBox). The
@@ -557,6 +608,39 @@ body {
   width: 0.756em;
   height: 0.756em;
   margin: 0 -0.028em;
+}
+
+/* Both assets' ink sits about 0.17 of a unit above its viewBox's centre: the translate puts it back on
+   the pill's line. */
+.tb-ico-undo {
+  width: 0.611em;
+  height: 0.611em;
+  transform: translateY(0.006em);
+}
+
+.tb-ico-redo {
+  width: 0.605em;
+  height: 0.534em;
+  transform: translateY(0.006em);
+}
+
+/* A compact iPad window's pane is a strip on top: the sidebar icon a quarter turn on, its column the row
+   above (TopBar.tsx `dockTurn`). */
+.tb-ico-top {
+  transform: rotate(90deg);
+}
+
+/* The plain cloud's asset has another viewBox: a margin takes its box to the other three's width, so a
+   change of state moves nothing beside it. */
+.tb-ico-cloud {
+  width: 1.016em;
+  height: 0.524em;
+}
+
+.tb-ico-cloud-plain {
+  width: 1.046em;
+  height: 0.523em;
+  margin: 0 -0.015em;
 }
 
 .tb-ico-prompt {
@@ -2590,29 +2674,21 @@ body {
   font-size: 0.85em;
 }
 
-/* Shown only for the persistent-failure state (see SyncIndicator) — an icon that appears
-   during every ordinary cycle is an icon nobody reads — or while the conflicts list holds
-   something. `position: relative` anchors the amber dot. */
+/* The indicator's colours and room are the TopBar's pill's (above). `position: relative` anchors the dot:
+   "something was kept for you", on the shoulder of the crossed cloud — kept text alone has the amber
+   cloud to itself. A bare circle — no padding; its size is its box. */
 .sync-indicator {
   position: relative;
-  color: #ff8f8f;
 }
 
-/* Conflicts kept and nothing wrong otherwise: a plain cloud, not an alarm. */
-.sync-indicator-kept {
-  color: var(--text-dim);
-}
-
-/* "Something was kept for you": an amber dot on the cloud's shoulder. A bare circle — no
-   padding; its size is its box. */
 .sync-indicator-dot {
   position: absolute;
-  top: 0.3em;
-  right: 0.3em;
-  width: 0.38em;
-  height: 0.38em;
+  top: 0.1em;
+  right: 0.2em;
+  width: 0.26em;
+  height: 0.26em;
   border-radius: 50%;
-  background: #ffba4a;
+  background: #ff9300;
   pointer-events: none;
 }
 
@@ -2706,15 +2782,7 @@ body {
   padding: 0;
 }
 
-/* ---------- The mobile sync indicator and popover (Phase 8.5) ---------- */
-
-/* Mobile's indicator is always there (D8.16): quiet unless something is wrong. The trouble
-   variant keeps `.sync-indicator`'s red; the rest are dim. */
-.sync-indicator-ok,
-.sync-indicator-off,
-.sync-indicator-unpaired {
-  color: var(--text-dim);
-}
+/* ---------- The mobile sync popover (Phase 8.5) ---------- */
 
 /* The popover follows the SPARC Design System's popover (components/popover): its surface,
    radius, shadow and motion come from there, inline; no border and no outline. Here only
@@ -3055,24 +3123,31 @@ body {
   color: var(--text-faint);
 }
 
-/* Rest colours restated; the states that keep their own are excluded or restated. */
-:root[data-finger] .bar-btn:hover:not(:disabled):not(.active):not(.sync-indicator) {
+/* Rest colours restated; the states that keep their own are excluded or restated. (`.bar-btn` outside the
+   TopBar is a sheet's ✕.) */
+:root[data-finger] .bar-btn:hover:not(:disabled) {
   color: var(--text-dim);
 }
 
-/* An active button's rest colour is its accent; the desktop's hover (`.bar-btn:hover`, which
-   outranks `.bar-btn.active`) would paint it --text under a finger's sticky :hover. */
-:root[data-finger] .bar-btn.active:hover:not(:disabled) {
-  color: var(--accent);
+:root[data-finger] .topbar .tb-pill .bar-btn:not(.sync-indicator, [aria-disabled="true"]):hover:not(:disabled),
+:root[data-finger] .topbar .tb-pill .sync-cloud-successful:hover:not(:disabled) {
+  color: var(--tb-ink);
 }
 
-/* `.sync-indicator`'s own (trouble) red; its kept / ok / off / unpaired variants are dim. */
-:root[data-finger] .bar-btn.sync-indicator:hover:not(:disabled) {
+:root[data-finger] .topbar .tb-pill .sync-cloud-cloud:hover:not(:disabled) {
+  color: rgba(255, 255, 255, 0.4);
+}
+
+:root[data-finger] .topbar .tb-pill .sync-cloud-warning:hover:not(:disabled) {
+  color: #ff9300;
+}
+
+:root[data-finger] .topbar .tb-pill .sync-cloud-failure:hover:not(:disabled) {
   color: #ff8f8f;
 }
 
-:root[data-finger] .bar-btn.sync-indicator:is(.sync-indicator-kept, .sync-indicator-ok, .sync-indicator-off, .sync-indicator-unpaired):hover:not(:disabled) {
-  color: var(--text-dim);
+:root[data-finger] .topbar .tb-pill .bar-btn.tb-play.active:not(.sync-indicator):hover:not(:disabled) {
+  color: #0055ff;
 }
 
 :root[data-finger] .add-child-btn:hover {
@@ -3319,12 +3394,19 @@ body {
   align-self: stretch;
 }
 
-/* The TopBar's buttons: up and down to the strip's 44 px, half the 4 px gap on each side. */
+/* The TopBar's buttons: up and down from the pill (0.854em tall) to the strip's 44 px. They tile their
+   pill edge to edge, so only its two ends have room to reach into: half the strip's 8 px gap. */
 :root[data-finger] .topbar .bar-btn {
-  --cell-t: max(0px, (44px - 1.5em) / 2);
-  --cell-b: max(0px, (44px - 1.5em) / 2);
-  --cell-l: 2px;
-  --cell-r: 2px;
+  --cell-t: max(0px, (44px - 0.854em) / 2);
+  --cell-b: max(0px, (44px - 0.854em) / 2);
+}
+
+:root[data-finger] .topbar .bar-btn:first-child {
+  --cell-l: 4px;
+}
+
+:root[data-finger] .topbar .bar-btn:last-child {
+  --cell-r: 4px;
 }
 
 /* The focus pane's handle ⠿ and disc: up and down to their row's 12 px padding, worked from their
@@ -3484,18 +3566,6 @@ body {
 /* A notice (the selection bar's Fold refusal among them) sits above the bar, never over it. */
 :root[data-platform="mobile"] .app-notice {
   bottom: calc(24px + var(--pf-bottom-bar, 0px));
-}
-
-/* The TopBar's Undo / Redo (12.5, TopBar.tsx `UndoRedo`). Inert is `aria-disabled` (a `disabled`
-   button's press would blur the row being edited): the strip's disabled ink, and the hover held at
-   the rest colour (`.bar-btn:hover:not(:disabled)` would brighten it under a trackpad; a finger's
-   hover is finger mode's to neutralise). */
-:root[data-platform="mobile"] .bar-btn[aria-disabled="true"] {
-  opacity: 0.3;
-}
-
-:root[data-platform="mobile"] .bar-btn[aria-disabled="true"]:hover {
-  color: var(--text-dim);
 }
 
 /* Where Undo / Redo show is decided in TopBar's render now (`undoInTopbar`, lib/chromeFit.ts; Phase 13, D13.3). */

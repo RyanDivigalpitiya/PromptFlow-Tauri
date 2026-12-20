@@ -281,12 +281,12 @@ describe("step 15.3's groups in the script (design-p15 D15.6, §2b)", () => {
     }
   });
 
-  it("keep-state edits a NEW EMPTY row made by the edited row's + and closes the phone with NO unstage, isolation or calibration between — then judges no kb-end 'ended', the row kept and still focused, the pane closed", () => {
-    const plus = keep.indexOf('tap_rect "$rc"');
+  it("keep-state edits a NEW EMPTY row made by the soft keyboard's Return (the iPhone's rows draw no +, Ryan 2026-12-04) and closes the phone with NO unstage, isolation or calibration between — then judges no kb-end 'ended', the row kept and still focused, the pane closed", () => {
+    const made = keep.indexOf('return_key "staging"');
     const closed = keep.indexOf("pose closed");
-    expect(plus).toBeGreaterThan(keep.indexOf("edit_row"));
-    expect(closed).toBeGreaterThan(plus);
-    expect(keep.slice(plus, closed)).not.toMatch(/unstage|calibrate_on|isolate|blur_all/);
+    expect(made).toBeGreaterThan(keep.indexOf("edit_row"));
+    expect(closed).toBeGreaterThan(made);
+    expect(keep.slice(made, closed)).not.toMatch(/unstage|calibrate_on|isolate|blur_all/);
     expect(keep).toContain("text = ''");
     const close = keep.slice(closed, keep.indexOf("pose open,portrait", closed));
     expect(close).toMatch(/"! jq -e 'any\(\.\[\]; \.verdict == \\"ended\\"\)'/);

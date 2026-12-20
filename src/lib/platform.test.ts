@@ -298,7 +298,6 @@ describe("outside a page (no stamp)", () => {
         caps.contextRowMenu ||
         caps.windowChromeInsets ||
         caps.layoutViewportHeight ||
-        caps.drawnGear ||
         caps.pointerWatch ||
         caps.keyboardTraits ||
         caps.nativeKeyBridge ||
@@ -403,9 +402,6 @@ describe("which idiom answers what (Phase 13)", () => {
     it(`rowActionsPill on ${name}: ${want}`, async () => {
       expect((await capsUnder(dataset)).rowActionsPill).toBe(want);
     });
-    it(`toolbarPills on ${name}: ${want}`, async () => {
-      expect((await capsUnder(dataset)).toolbarPills).toBe(want);
-    });
   }
   // Phase 15 (design-p15 D15.6, D15.10): what keeps an edit and the outline's place across a fold —
   // the phone only; the iPad and the desktop answer false, so their G4-1 and their scrolling are as
@@ -436,6 +432,13 @@ describe("which idiom answers what (Phase 13)", () => {
     it(`the Project Tracker (D10, D20) on ${name}: projectTracker ${want}`, async () => {
       const c = await capsUnder(dataset);
       expect(c.projectTracker).toBe(want);
+    });
+  }
+  // Ryan, 2026-12-19: the chips alone, on a phone page wide enough for them (the Duo unfolded, held wide).
+  for (const [name, dataset] of TRACKER) {
+    const want = name === "an iPhone";
+    it(`the outliner's chips when wide on ${name}: trackerChipsWhenWide ${want}`, async () => {
+      expect((await capsUnder(dataset)).trackerChipsWhenWide).toBe(want);
     });
   }
   // A desktop stamp the module does not know (anything but "mobile") is the desktop: the tracker.

@@ -8,11 +8,12 @@ import {
   menuScale,
   SYNC_POPOVER_FIT_EM,
   syncPopoverScale,
-  TOPBAR_BTN_EM,
-  TOPBAR_BTN_GAP_PX,
   TOPBAR_GROUP_GAP_PX,
   TOPBAR_PAD_RIGHT_PX,
+  TOPBAR_PILL,
   topbarFitScale,
+  topbarPillsEm,
+  topbarTouchScale,
   TPL_ACTIONS_FIT_EM,
   tplSheetScale,
   UNDO_MIN_WIDTH,
@@ -41,50 +42,52 @@ describe("the chrome's scale, capped by the window (M0)", () => {
   });
 });
 
-/** What a strip of `n` buttons at scale `s` needs across, built from the exported constants alone:
- * the buttons, the gaps inside the two groups, the two gaps between the three parts, and both insets. */
-const stripNeeds = (s: number, n: number, padLeft: number) =>
-  n * TOPBAR_BTN_EM * 16 * s + TOPBAR_BTN_GAP_PX * (n - 2) + 2 * TOPBAR_GROUP_GAP_PX + padLeft + TOPBAR_PAD_RIGHT_PX;
+/** The strips mobile draws (Play only where the tracker pane can be: an iPad window of 700 px and up). */
+const PHONE = { present: false, undo: true, play: false, sync: true };
+const PAD = { present: false, undo: true, play: true, sync: true };
+const SLIM = { present: false, undo: false, play: false, sync: true };
+const STRIPS = [PHONE, PAD, SLIM, { ...PHONE, sync: false }, { ...SLIM, sync: false }];
+/** What a strip needs across at scale `s` in a window `w` wide, built from the exported constants alone. */
+const stripNeeds = (s: number, w: number, strip: typeof PHONE, padLeft: number) =>
+  topbarPillsEm(strip) * topbarTouchScale(w) * 16 * s + 2 * TOPBAR_GROUP_GAP_PX + padLeft + TOPBAR_PAD_RIGHT_PX;
+const fit = (s: number, w: number, strip: typeof PHONE, padLeft = 14) => topbarFitScale(s, w, topbarPillsEm(strip) * topbarTouchScale(w), padLeft);
 
-describe("the TopBar fits the window (Phase 13, D13.2)", () => {
+describe("the TopBar fits the window (Phase 13, D13.2; the pills, 2026-12-19)", () => {
   it("is never above the font's scale", () => {
-    for (const s of [1, 1.2, 1.5, 1.8]) for (const w of [320, 375, 420, 1024, 1400]) for (const n of [7, 8, 9, 10]) expect(topbarFitScale(s, w, n, 14)).toBeLessThanOrEqual(s);
+    for (const s of [1, 1.2, 1.5, 1.8]) for (const w of [320, 375, 420, 1024, 1400]) for (const strip of STRIPS) expect(fit(s, w, strip)).toBeLessThanOrEqual(s);
   });
 
-  it("leaves the default look alone: 1 at scale 1, 7–10 buttons and a 14 px inset, from 375 to 1400", () => {
-    for (let w = 375; w <= 1400; w += 5) for (const n of [7, 8, 9, 10]) expect(topbarFitScale(1, w, n, 14)).toBe(1);
+  it("leaves the default look alone: 1 at scale 1 for every phone width from 360, the iPad's windows from 320, and 40 px or more left for the drilled title on Ryan's phone", () => {
+    for (let w = 360; w <= 1400; w += 1) expect(fit(1, w, PHONE)).toBe(1);
+    for (let w = 320; w < 420; w += 1) expect(fit(1, w, SLIM)).toBe(1);
+    for (let w = 700; w <= 1400; w += 5) expect(fit(1, w, PAD)).toBe(1);
+    expect(382 - stripNeeds(1, 382, PHONE, 14)).toBeGreaterThanOrEqual(40); // the Duo's outer display
+    expect(375 - stripNeeds(1, 375, PHONE, 14)).toBeGreaterThanOrEqual(40);
+    expect(420 - stripNeeds(1, 420, PHONE, 14)).toBeGreaterThanOrEqual(40);
   });
 
-  it("at scale 1.8 with 10 buttons it is 1.15 / 1.21 / 1.25 / 1.32 / 1.40 at 375 / 390 / 402 / 420 / 440 (the phones, M C)", () => {
-    const want: [number, number][] = [
-      [375, 1.15],
-      [390, 1.21],
-      [402, 1.25],
-      [420, 1.32],
-      [440, 1.4],
-    ];
-    for (const [w, v] of want) expect(Math.abs(topbarFitScale(1.8, w, 10, 14) - v)).toBeLessThanOrEqual(0.005);
-  });
-
-  it("is 0.94 in a 320 px window even at the default font (where the gear was 2 px past the edge)", () => {
-    expect(Math.abs(topbarFitScale(1, 320, 10, 14) - 0.94)).toBeLessThanOrEqual(0.005);
-  });
-
-  it("fits the buttons, their gaps and the insets for every width 320–1400, n 7–10 and scale 1–1.8", () => {
+  it("fits the pills and the insets for every width 320–1400 and scale 1–1.8, with or without the window controls", () => {
     for (let w = 320; w <= 1400; w += 4)
-      for (const n of [7, 8, 9, 10])
-        for (let s = 1; s <= 1.8001; s += 0.05) {
-          const fit = topbarFitScale(s, w, n, 14);
-          expect(stripNeeds(fit, n, 14)).toBeLessThanOrEqual(w + 1e-6);
-        }
+      for (const strip of STRIPS)
+        for (const padLeft of [14, 72])
+          for (let s = 1; s <= 1.8001; s += 0.05) expect(stripNeeds(fit(s, w, strip, padLeft), w, strip, padLeft)).toBeLessThanOrEqual(w + 1e-6);
+  });
+
+  it("grows with the font up to the same limit on either side of the line where the pills get larger", () => {
+    const em = (w: number) => fit(1.8, w, PHONE) * topbarTouchScale(w);
+    expect(em(420)).toBeGreaterThanOrEqual(em(419));
+    expect(em(420) - em(419)).toBeLessThan(0.01);
   });
 
   it("is lowered by a wider left inset (the iPadOS window controls)", () => {
-    expect(topbarFitScale(1.8, 420, 10, 60)).toBeLessThan(topbarFitScale(1.8, 420, 10, 14));
-    expect(stripNeeds(topbarFitScale(1.8, 420, 10, 60), 10, 60)).toBeLessThanOrEqual(420 + 1e-6);
+    expect(fit(1.8, 420, PHONE, 60)).toBeLessThan(fit(1.8, 420, PHONE, 14));
   });
 
-  it("its constants are styles.css's: .bar-btn's width, the groups' gap, the strip's gap and its right inset, and the mobile strip's 14 px left floor", () => {
+  it("counts Play alone while presenting, whatever else the strip would show", () => {
+    expect(topbarPillsEm({ ...PAD, present: true })).toBeCloseTo(2 * TOPBAR_PILL.end + TOPBAR_PILL.icon.play, 6);
+  });
+
+  it("its constants are styles.css's: the pills' paddings and icons, the strip's gap and its right inset, and the mobile strip's 14 px left floor", () => {
     const css = readFileSync(join(__dirname, "..", "styles.css"), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
     const body = (selector: string) => {
       const at = css.indexOf(`\n${selector} {`);
@@ -96,8 +99,40 @@ describe("the TopBar fits the window (Phase 13, D13.2)", () => {
       expect(m, `${selector} declares no ${prop}`).not.toBeNull();
       return (m as RegExpExecArray)[1].trim();
     };
-    expect(decl(".bar-btn", "width")).toBe(`${TOPBAR_BTN_EM}em`);
-    expect(decl(".topbar-left,\n.topbar-right", "gap")).toBe(`${TOPBAR_BTN_GAP_PX}px`);
+    const em = (v: string) => {
+      expect(v).toMatch(/^-?[\d.]+em$/);
+      return parseFloat(v);
+    };
+    const P = TOPBAR_PILL;
+    expect(em(decl(".tb-pill", "--tb-end"))).toBe(P.end);
+    expect(em(decl(".tb-pill", "--tb-pad-x"))).toBe(P.padRightPill);
+    expect(em(decl(".topbar-left .tb-pill", "--tb-pad-x"))).toBe(P.padLeftPill);
+    expect(em(decl(".topbar .tb-pill .tb-undo", "padding-right"))).toBe(P.undoPad);
+    expect(decl(".topbar .tb-pill .tb-redo", "padding-inline").split(" ").map(em)).toEqual([P.undoPad, P.beforeRule]);
+    expect(em(decl(".topbar .tb-pill .tb-rule + .bar-btn", "padding-left"))).toBe(P.afterRule);
+    expect(decl(".topbar .tb-pill .sync-indicator", "padding-inline").split(" ").map(em)).toEqual([P.cloudBefore, P.cloudAfter]);
+    // Each icon's box, its side margins (a trim) included, at either state of the ones that swap.
+    const box = (sel: string) => {
+      const b = body(sel);
+      const m = /\n\s*margin:\s*0 (-?[\d.]+em)/.exec(b);
+      return em(decl(sel, "width")) + 2 * (m ? parseFloat(m[1]) : 0);
+    };
+    const boxes: [string, number][] = [
+      [".tb-ico-back,\n.tb-ico-fwd", P.icon.chevron],
+      [".tb-ico-home", P.icon.home],
+      [".tb-ico-undo", P.icon.undo],
+      [".tb-ico-redo", P.icon.redo],
+      [".tb-ico-play", P.icon.play],
+      [".tb-ico-sidebar", P.icon.sidebar],
+      [".tb-ico-sidebar-open", P.icon.sidebar],
+      [".tb-ico-eye-hidden", P.icon.eye],
+      [".tb-ico-eye", P.icon.eye],
+      [".tb-ico-prompt", P.icon.prompt],
+      [".tb-ico-cloud", P.icon.cloud],
+      [".tb-ico-cloud-plain", P.icon.cloud],
+      [".tb-ico-gear", P.icon.gear],
+    ];
+    for (const [sel, want] of boxes) expect(box(sel), sel).toBeCloseTo(want, 5);
     expect(decl(".topbar", "gap")).toBe(`${TOPBAR_GROUP_GAP_PX}px`);
     // `padding: 0 <right> 0 <left>` — the right is the strip's right inset on every platform.
     expect(decl(".topbar", "padding").split(/\s+/)[1]).toBe(`${TOPBAR_PAD_RIGHT_PX}px`);

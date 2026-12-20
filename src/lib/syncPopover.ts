@@ -72,7 +72,7 @@ export function popoverModel(phase: SyncPhase | null, status: SyncStatus, now: n
   else if (phase === "seedPending") state = "Seeding the hub";
   else if (held) state = "Held — a large delete waits for you";
   else if (!status.configured) state = "Sync is off";
-  // Failing (two in a row — one is a dropped request): the indicator is the red slashed
+  // Failing (two in a row — one is a dropped request): the indicator is the red crossed
   // cloud, and the headline says the same, not "Synced · 5 minutes ago" over the error box.
   // Last synced stays below as a fact. A retry in flight does not change it.
   else if (status.failures >= 2) state = "Sync needs attention";

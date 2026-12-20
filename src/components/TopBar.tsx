@@ -1,9 +1,9 @@
 import { useMemo, useRef, useSyncExternalStore } from "react";
 import { api } from "../lib/api";
-import { topbarFitScale, undoInTopbar } from "../lib/chromeFit";
+import { topbarFitScale, topbarPillsEm, topbarTouchScale, undoInTopbar } from "../lib/chromeFit";
 import { OutlineLayout } from "../lib/layout";
 import { caps } from "../lib/platform";
-import { indicatorView } from "../lib/syncIndicator";
+import { indicatorIcon, indicatorView, type IndicatorIcon } from "../lib/syncIndicator";
 import { keepCaretOnBarPress, useChromeLeft, useWindowWidth } from "../lib/windowChrome";
 import { usePopoverPhase } from "./popover/PopoverTail";
 import { SyncPopover } from "./SyncPopover";
@@ -17,16 +17,21 @@ import { useSync } from "../state/sync";
 import { togglePresentation, usePresenting } from "../state/presentation";
 import { templateEditorOpen } from "../state/templateEditor";
 import { useTrackerPaneShown } from "./ProjectTracker";
-import { RedoGlyph, UndoGlyph } from "./stripGlyphs";
 import { IconArrowUpCurved } from "../icons/IconArrowUpCurved";
+import { IconCloud } from "../icons/IconCloud";
+import { IconCloudFailure } from "../icons/IconCloudFailure";
+import { IconCloudSuccessful } from "../icons/IconCloudSuccessful";
+import { IconCloudWarning } from "../icons/IconCloudWarning";
 import { IconEyeHidden } from "../icons/IconEyeHidden";
 import { IconEyeVisible } from "../icons/IconEyeVisible";
 import { IconGear } from "../icons/IconGear";
 import { IconHome } from "../icons/IconHome";
 import { IconPlay } from "../icons/IconPlay";
 import { IconPrompt } from "../icons/IconPrompt";
+import { IconRedo } from "../icons/IconRedo";
 import { IconSidebarClosed } from "../icons/IconSidebarClosed";
 import { IconSidebarOpen } from "../icons/IconSidebarOpen";
+import { IconUndo } from "../icons/IconUndo";
 import {
   FOCUS_DOCK_SWITCHER,
   type FocusPaneLayout,
@@ -49,15 +54,22 @@ function DrillTitle({ id }: { id: string }) {
   return <span className="topbar-title">{rec?.text || "Untitled"}</span>;
 }
 
-/** The sync indicator (`lib/syncIndicator.ts` decides what it shows). On the Mac: a cloud
- * with a slash, shown ONLY while sync has failed repeatedly, is holding back a large
- * delete, or has stopped on a hub this device does not know — and a plain cloud with an
- * amber dot while the conflicts list holds text a merge replaced; a click opens Settings.
+const CLOUDS: Record<IndicatorIcon, (p: { className: string }) => React.ReactNode> = {
+  cloud: IconCloud,
+  successful: IconCloudSuccessful,
+  warning: IconCloudWarning,
+  failure: IconCloudFailure,
+};
+
+/** The sync indicator (`lib/syncIndicator.ts` decides what it shows, and which of the SPARC Design
+ * System's clouds says it). On the Mac: shown ONLY while sync has failed repeatedly, is holding back a
+ * large delete, or has stopped on a hub this device does not know (the crossed cloud, red) — or while
+ * the conflicts list holds text a merge replaced (the amber one); a click opens Settings.
  * Deliberately absent the rest of the time — a spinner that blinks on every keystroke's
  * debounce would train the eye to ignore this corner, the wrong reflex for the one state
  * that matters. On mobile (D8.16) it is always there once the phase is known — the only way
- * to Sync Now and to "last synced" — as a quiet cloud, red only for trouble, and a tap opens
- * the sync popover. It reads the sync status itself, so a status that changes nothing else
+ * to Sync Now and to "last synced" — ticked while this device is synced, red only for trouble, and a tap
+ * opens the sync popover. It reads the sync status itself, so a status that changes nothing else
  * re-renders it alone; the TopBar's fit (Phase 13, mobile) reads only whether it shows. */
 function SyncIndicator({ scale }: { scale: number }) {
   const status = useSync((s) => s.status);
@@ -66,10 +78,9 @@ function SyncIndicator({ scale }: { scale: number }) {
   const anchor = useRef<HTMLButtonElement>(null);
   const pop = usePopoverPhase();
   if (!view.show) return null;
-  // The Mac keeps exactly the classes it had; mobile names its variant.
-  const cls = caps.syncPopover
-    ? `bar-btn sync-indicator sync-indicator-${view.variant}`
-    : `bar-btn sync-indicator${view.variant === "trouble" ? "" : " sync-indicator-kept"}`;
+  const icon = indicatorIcon(view, status);
+  const Cloud = CLOUDS[icon];
+  const cls = `bar-btn sync-indicator sync-indicator-${view.variant} sync-cloud-${icon}`;
   return (
     <>
       <button
@@ -87,19 +98,9 @@ function SyncIndicator({ scale }: { scale: number }) {
         aria-label={view.label}
         aria-expanded={caps.syncPopover ? pop.phase === "open" : undefined}
       >
-        <svg
-          width={14 * scale}
-          height={14 * scale}
-          viewBox="0 0 14 14"
-          fill="none"
-          stroke="currentColor"
-          strokeWidth="1.1"
-          strokeLinecap="round"
-        >
-          <path d="M4 10.4 A2.4 2.4 0 0 1 4.2 5.7 A3.1 3.1 0 0 1 10.1 5.2 A2.6 2.6 0 0 1 10.2 10.4 Z" />
-          {view.slash && <line x1="2.4" y1="12.2" x2="11.6" y2="2.4" strokeWidth="1.3" />}
-        </svg>
-        {view.dot && <span className="sync-indicator-dot" aria-hidden="true" />}
+        <Cloud className={"tb-icon " + (icon === "cloud" ? "tb-ico-cloud-plain" : "tb-ico-cloud")} />
+        {/* Kept text has the amber cloud to itself; behind a trouble it is the dot on its shoulder. */}
+        {view.dot && icon !== "warning" && <span className="sync-indicator-dot" aria-hidden="true" />}
       </button>
       {caps.syncPopover && <SyncPopover anchor={anchor} phase={pop.phase} hide={pop.hide} scale={scale} />}
     </>
@@ -107,8 +108,8 @@ function SyncIndicator({ scale }: { scale: number }) {
 }
 
 /** A window-panel glyph whose filled region is where the focus pane docks — the left
- * column (sidebar) or the top strip (top). The sidebar form is the focus button's icon;
- * the switcher, when offered, shows the CURRENT dock with it. */
+ * column (sidebar) or the top strip (top): the dock switcher's, when one is offered
+ * (`FOCUS_DOCK_SWITCHER`), showing the CURRENT dock. */
 function DockGlyph({ dock, size }: { dock: FocusPaneLayout; size: number }) {
   return (
     <svg
@@ -153,79 +154,9 @@ function DockGlyph({ dock, size }: { dock: FocusPaneLayout; size: number }) {
   );
 }
 
-/** A page with a folded corner and a markdown-ish body: a short heading line over two
- * text lines. Same 14-unit grid and 1.1 stroke as the other TopBar icons. */
-function TemplatesGlyph({ size }: { size: number }) {
-  return (
-    <svg
-      width={size}
-      height={size}
-      viewBox="0 0 14 14"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="1.1"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-    >
-      <path d="M3.1 1.8 H8.3 L10.9 4.4 V12.2 H3.1 Z" />
-      <path d="M8.3 1.8 V4.4 H10.9" />
-      <path d="M5 6.7 H7.2" strokeWidth="1.4" />
-      <path d="M5 8.7 H9" />
-      <path d="M5 10.4 H8.2" />
-    </svg>
-  );
-}
-
-/** The Settings gear on mobile (V5): drawn on the same 14-unit grid, stroke and box as its
- * neighbours, so it matches their size and sits on their line. The ⚙ glyph cannot: iOS draws
- * a bare one as the colour emoji, and its text form (U+FE0E) falls back to a font whose ink
- * came out ~18px against the neighbours' 22–24 and 1.5pt low (the Phase 2 check's shots) —
- * and qa's WebKit picks another font again, so no nudge could be tuned in both. Eight teeth
- * and a ring, outlined like the Templates page beside it. */
-function GearGlyph({ size }: { size: number }) {
-  return (
-    <svg
-      width={size}
-      height={size}
-      viewBox="0 0 14 14"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="1.1"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      aria-hidden="true"
-    >
-      <path d="M5.79 2.93 L6.03 1.49 L7.97 1.49 L8.21 2.93 L9.03 3.27 L10.21 2.41 L11.59 3.79 L10.73 4.97 L11.07 5.79 L12.51 6.03 L12.51 7.97 L11.07 8.21 L10.73 9.03 L11.59 10.21 L10.21 11.59 L9.03 10.73 L8.21 11.07 L7.97 12.51 L6.03 12.51 L5.79 11.07 L4.97 10.73 L3.79 11.59 L2.41 10.21 L3.27 9.03 L2.93 8.21 L1.49 7.97 L1.49 6.03 L2.93 5.79 L3.27 4.97 L2.41 3.79 L3.79 2.41 L4.97 3.27 Z" />
-      <circle cx="7" cy="7" r="1.75" />
-    </svg>
-  );
-}
-
-/** Presentation Mode's Play glyph (the Project Tracker plan's step 5.1): the approved mockup's `.ic-play`
- * (docs/project-tracker/mockup/Main.dc.html), a triangle on the neighbours' 14-unit grid and 1.1 stroke,
- * outlined at rest; while presenting its button is `.active` and the glyph filled in that colour
- * (styles.css `.bar-btn.active .play-glyph`, the mockup's `.pf-btn.on .ic-play`). */
-function PlayGlyph({ size }: { size: number }) {
-  return (
-    <svg
-      className="play-glyph"
-      width={size}
-      height={size}
-      viewBox="0 0 14 14"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="1.1"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      aria-hidden="true"
-    >
-      <path d="M4.4 2.7 L11.2 7 L4.4 11.3 Z" />
-    </svg>
-  );
-}
-
 /** Visible Undo and Redo (Phase 12.5, D12.8; mobile only, `caps.visibleUndo`): first in the right
- * group, drawn on the neighbours' 14-unit grid (`UndoGlyph` / `RedoGlyph`, the keyboard toolbar's).
+ * pill with a thin rule after them (Ryan's 2026-12-19 mobile toolbar mockup), in the SPARC Design
+ * System's Undo and Redo.
  * Each is `aria-disabled` — never `disabled`, whose press would blur the row being edited — from the
  * store's own history (`mirror.undoState()`, re-read at every delta), with a no-op click while
  * inert. Its MOUSEDOWN is prevented, as the Templates button's is, so a tap keeps the caret and the
@@ -235,7 +166,7 @@ function PlayGlyph({ size }: { size: number }) {
  * the Mac's ⌘Z keeps one (Phase 12.3). Rendered only where `undoInTopbar` says (Phase 13, D13.3):
  * on the iPad from 420 CSS px of window width (below it the keyboard toolbar, the menu bar and ⌘Z
  * still undo), and on the phone at every width — its only visible undo while nothing is edited. */
-function UndoRedo({ ts }: { ts: number }) {
+function UndoRedo() {
   useSyncExternalStore(subscribeUndo, undoVersionNow);
   const { canUndo, canRedo } = mirror.undoState();
   const run = (which: "undo" | "redo", inert: boolean) => () => {
@@ -245,7 +176,7 @@ function UndoRedo({ ts }: { ts: number }) {
   return (
     <>
       <button
-        className="bar-btn"
+        className="bar-btn tb-undo"
         data-undo=""
         data-keeps-selection=""
         aria-disabled={canUndo ? undefined : "true"}
@@ -254,10 +185,10 @@ function UndoRedo({ ts }: { ts: number }) {
         title="Undo"
         aria-label="Undo"
       >
-        <UndoGlyph size={14 * ts} />
+        <IconUndo className="tb-icon tb-ico-undo" />
       </button>
       <button
-        className="bar-btn"
+        className="bar-btn tb-redo"
         data-undo=""
         data-keeps-selection=""
         aria-disabled={canRedo ? undefined : "true"}
@@ -266,8 +197,9 @@ function UndoRedo({ ts }: { ts: number }) {
         title="Redo"
         aria-label="Redo"
       >
-        <RedoGlyph size={14 * ts} />
+        <IconRedo className="tb-icon tb-ico-redo" />
       </button>
+      <span className="tb-rule" aria-hidden="true" />
     </>
   );
 }
@@ -284,11 +216,11 @@ function UndoRedo({ ts }: { ts: number }) {
  * there draws the dock the pane is in — the window's width decides it (`caps.dockByWidth`).
  *
  * On mobile its scale is also capped by the window (`caps.topbarFitsWindow`, Phase 13, D13.2):
- * `topbarFitScale` over the buttons it renders — `n`, each counted from the SAME condition its JSX
- * renders it under — and its left inset, so at a large font the buttons shrink just enough that the
- * gear stays on screen, the title giving way first. The strip carries `data-fit-n={n}` there, so qa
- * can hold the count to the buttons rendered; on the Mac no attribute is set and the scale is the
- * font's own.
+ * `topbarFitScale` over the width its two pills need — `topbarPillsEm`, from the SAME conditions the
+ * JSX renders each button under — and its left inset, so at a large font the pills shrink just enough
+ * that the gear stays on screen, the title giving way first. The strip carries what it counted there,
+ * the buttons (`data-fit-n`) and the pills' ems (`data-fit-em`), so qa can hold both to what is drawn;
+ * on the Mac neither is set and the scale is the font's own.
  *
  * Presentation Mode's Play (the Project Tracker plan's D11, step 5.1): in the right group, after Undo / Redo
  * and before the focus button, as the mockup draws it (Main.dc.html, iPad.dc.html) — only where the pane can
@@ -299,13 +231,15 @@ function UndoRedo({ ts }: { ts: number }) {
  * — the accent, its glyph filled — at the strip's right end, the strip's own height and left inset (the
  * traffic lights', or the iPadOS window controls') kept; `data-fit-n` counts what renders, Play included.
  *
- * The desktop's buttons sit in two PILLS (`caps.toolbarPills`; Ryan's 2026-12-19 toolbar mockup), drawn
- * with the SPARC Design System's icons: ‹ › ⌂ on the left (Arrow-Up-Curved turned each way, Home —
+ * The buttons sit in two PILLS, drawn with the SPARC Design System's icons (Ryan's 2026-12-19 toolbar
+ * mockups, the desktop's and then mobile's): ‹ › ⌂ on the left (Arrow-Up-Curved turned each way, Home —
  * always drawn, inert at the outline's root, so the pill never changes width as you drill), and Play,
  * the focus sidebar, hide-completed, Templates, the sync indicator when it shows and Settings on the
- * right. The sidebar and the eye change ICON with their state (Sidebar-Open / -Closed, Eye-Hidden /
- * -Visible) rather than colour; Play turns #0055FF while presenting, when it is the right pill's only
- * button and the left pill is not drawn. Mobile's strip renders exactly as before. */
+ * right — on mobile after Undo, Redo and a thin rule. The sidebar and the eye change ICON with their
+ * state (Sidebar-Open / -Closed, Eye-Hidden / -Visible) rather than colour; Play turns #0055FF while
+ * presenting, when it is the right pill's only button and the left pill is not drawn. Mobile draws the
+ * same pills larger, for a finger (`topbarTouchScale`), every icon in the mockup's one #D6D6D6, and a
+ * compact iPad window's sidebar icon turned to the strip on top its pane then is. */
 export function TopBar() {
   const drill = useWindowState((s) => s.drill);
   const canBack = useWindowState((s) => s.back.length > 0);
@@ -344,8 +278,7 @@ export function TopBar() {
   const present = usePresenting() && presentable;
   const n = present
     ? 1 // Play
-    : 2 + // ‹ ›
-      (drill ? 1 : 0) + // ⌂
+    : 3 + // ‹ › ⌂
       (undo ? 2 : 0) + // Undo, Redo
       (presentable ? 1 : 0) + // Play
       (FOCUS_DOCK_SWITCHER ? 2 : 1) + // the focus button (and the dock switcher)
@@ -353,13 +286,18 @@ export function TopBar() {
       1 + // Templates
       (syncShows ? 1 : 0) + // the sync indicator
       1; // the gear
-  const ts = caps.topbarFitsWindow ? topbarFitScale(topbarScale(fontSize), width, n, Math.max(14, wcLeft)) : topbarScale(fontSize);
+  // The pills' own em over the strip's, and what they need across in the strip's ems (mobile only).
+  const pillEm = caps.topbarFitsWindow ? topbarTouchScale(width) : 1;
+  const fitEm = topbarPillsEm({ present, undo, play: presentable, sync: syncShows }) * pillEm;
+  const ts = caps.topbarFitsWindow ? topbarFitScale(topbarScale(fontSize), width, fitEm, Math.max(14, wcLeft)) : topbarScale(fontSize);
+  const pillStyle = pillEm === 1 ? undefined : { fontSize: `${pillEm}em` };
   // The desktop's pane is always the sidebar; mobile's docks by the window's width.
   const paneWord = caps.dockByWidth ? "pane" : "sidebar";
   // m8: whether the Templates menu is the one up (its trigger is this button).
   const tplEl = useRef<HTMLButtonElement>(null);
   const tplOpen = useMenuOpenFrom(tplEl);
-  const pills = caps.toolbarPills;
+  // A compact iPad window docks the pane as a strip on top: the sidebar icon, turned to it.
+  const dockTurn = caps.dockByWidth && focusLayout === "top" ? " tb-ico-top" : "";
 
   const backBtn = (
     <button
@@ -368,7 +306,7 @@ export function TopBar() {
       onClick={() => navigate(() => s().goBack())}
       title="Back"
     >
-      {pills ? <IconArrowUpCurved className="tb-icon tb-ico-back" /> : "‹"}
+      <IconArrowUpCurved className="tb-icon tb-ico-back" />
     </button>
   );
   const forwardBtn = (
@@ -378,53 +316,35 @@ export function TopBar() {
       onClick={() => navigate(() => s().goForward())}
       title="Forward"
     >
-      {pills ? <IconArrowUpCurved className="tb-icon tb-ico-fwd" /> : "›"}
+      <IconArrowUpCurved className="tb-icon tb-ico-fwd" />
     </button>
   );
   const homeBtn = (
     <button
       className="bar-btn home"
-      disabled={pills ? !drill : undefined}
+      disabled={!drill}
       onClick={() => navigate(() => s().goHome())}
       title="Home"
       aria-label="Home"
     >
-      {pills ? (
-        <IconHome className="tb-icon tb-ico-home" />
-      ) : (
-        <svg
-          width={13 * ts}
-          height={13 * ts}
-          viewBox="0 0 14 14"
-          fill="none"
-          stroke="currentColor"
-          strokeWidth="1.2"
-          strokeLinecap="round"
-          strokeLinejoin="round"
-        >
-          {/* Outline house: roof, walls, and a door notch. */}
-          <path d="M1.9 6.7 L7 2.1 L12.1 6.7" />
-          <path d="M3.15 5.9 V11.9 H10.85 V5.9" />
-          <path d="M5.7 11.9 V8.4 H8.3 V11.9" />
-        </svg>
-      )}
+      <IconHome className="tb-icon tb-ico-home" />
     </button>
   );
 
   const right = (
     <>
-      {!present && undo && <UndoRedo ts={ts} />}
+      {!present && undo && <UndoRedo />}
       {presentable && (
         <button
           key="play"
-          className={"bar-btn" + (pills ? " tb-primary tb-play" : "") + (present ? " active" : "")}
+          className={"bar-btn tb-primary tb-play" + (present ? " active" : "")}
           onMouseDown={(e) => e.preventDefault()}
           onClick={togglePresentation}
           title={present ? "Leave Presentation Mode" : "Presentation Mode"}
           aria-label={present ? "Leave Presentation Mode" : "Presentation Mode"}
           aria-pressed={present}
         >
-          {pills ? <IconPlay className="tb-icon tb-ico-play" /> : <PlayGlyph size={14 * ts} />}
+          <IconPlay className="tb-icon tb-ico-play" />
         </button>
       )}
       {present ? null : FOCUS_DOCK_SWITCHER ? (
@@ -453,20 +373,16 @@ export function TopBar() {
         </>
       ) : (
         <button
-          className={"bar-btn" + (pills ? " tb-primary" : "") + (paneOpen ? " active" : "")}
+          className={"bar-btn tb-primary" + (paneOpen ? " active" : "")}
           onClick={onFocusButton}
           title={`${paneOpen ? "Hide" : "Show"} focus ${paneWord} (⌥⇧F)`}
           aria-label={`Focus ${paneWord}`}
           aria-pressed={paneOpen}
         >
-          {pills ? (
-            paneOpen ? (
-              <IconSidebarOpen className="tb-icon tb-ico-sidebar-open" />
-            ) : (
-              <IconSidebarClosed className="tb-icon tb-ico-sidebar" />
-            )
+          {paneOpen ? (
+            <IconSidebarOpen className={"tb-icon tb-ico-sidebar-open" + dockTurn} />
           ) : (
-            <DockGlyph dock={caps.dockByWidth ? focusLayout : "sidebar"} size={14 * ts} />
+            <IconSidebarClosed className={"tb-icon tb-ico-sidebar" + dockTurn} />
           )}
         </button>
       )}
@@ -477,25 +393,10 @@ export function TopBar() {
             onClick={() => setHideCompleted(!hideCompleted)}
             title={hideCompleted ? "Show completed" : "Hide completed"}
           >
-            {pills ? (
-              hideCompleted ? (
-                <IconEyeHidden className="tb-icon tb-ico-eye-hidden" />
-              ) : (
-                <IconEyeVisible className="tb-icon tb-ico-eye" />
-              )
+            {hideCompleted ? (
+              <IconEyeHidden className="tb-icon tb-ico-eye-hidden" />
             ) : (
-              <svg width={14 * ts} height={14 * ts} viewBox="0 0 14 14">
-                <path
-                  d="M1 7 C3 3.5 5 2.5 7 2.5 C9 2.5 11 3.5 13 7 C11 10.5 9 11.5 7 11.5 C5 11.5 3 10.5 1 7 Z"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="1.1"
-                />
-                <circle cx="7" cy="7" r="2.1" fill="currentColor" />
-                {hideCompleted && (
-                  <line x1="2" y1="12" x2="12" y2="2" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" />
-                )}
-              </svg>
+              <IconEyeVisible className="tb-icon tb-ico-eye" />
             )}
           </button>
           <button
@@ -520,7 +421,7 @@ export function TopBar() {
             aria-haspopup={caps.nativeMenus ? undefined : "menu"}
             aria-expanded={caps.nativeMenus ? undefined : tplOpen}
           >
-            {pills ? <IconPrompt className="tb-icon tb-ico-prompt" /> : <TemplatesGlyph size={14 * ts} />}
+            <IconPrompt className="tb-icon tb-ico-prompt" />
           </button>
           <SyncIndicator scale={ts} />
           <button
@@ -528,9 +429,7 @@ export function TopBar() {
             onClick={() => useSettings.getState().openSettings(true)}
             title="Settings"
           >
-            {/* The desktop's pill draws the SPARC Design System's Gear; mobile draws its own
-                (GearGlyph, V5), and a desktop with no pills would keep the bare ⚙ as text. */}
-            {pills ? <IconGear className="tb-icon tb-ico-gear" /> : caps.drawnGear ? <GearGlyph size={14 * ts} /> : "\u2699"}
+            <IconGear className="tb-icon tb-ico-gear" />
           </button>
         </>
       )}
@@ -544,28 +443,24 @@ export function TopBar() {
       onMouseDown={caps.windowDrag ? undefined : keepCaretOnBarPress}
       style={{ fontSize: 16 * ts }}
       data-fit-n={caps.topbarFitsWindow ? n : undefined}
+      data-fit-em={caps.topbarFitsWindow ? Math.round(fitEm * 1000) / 1000 : undefined}
     >
       <div className="topbar-left">
-        {!present &&
-          (pills ? (
-            <div className="tb-pill">
-              {backBtn}
-              {forwardBtn}
-              {homeBtn}
-            </div>
-          ) : (
-            <>
-              {backBtn}
-              {forwardBtn}
-              {drill && homeBtn}
-            </>
-          ))}
+        {!present && (
+          <div className="tb-pill" style={pillStyle}>
+            {backBtn}
+            {forwardBtn}
+            {homeBtn}
+          </div>
+        )}
       </div>
       <div className="topbar-center">
         {!present && drill && <DrillTitle id={drill} />}
       </div>
       <div className="topbar-right">
-        {pills ? <div className="tb-pill">{right}</div> : right}
+        <div className="tb-pill" style={pillStyle}>
+          {right}
+        </div>
       </div>
     </div>
   );
