@@ -625,6 +625,31 @@ describe("mobile: a focus never stays on a row nobody draws, and none is made", 
     return { ed, pay, uninstall };
   };
 
+  it("a Return or a ⌘Enter whose edit is put down before the store answers: the row is made with no caret in it; still being edited, it gets one", async () => {
+    for (const [cmd, gesture] of [["commitNewNode", "newNode"], ["insertSiblingAfter", "toggleComplete"]] as const) {
+      for (const dismissed of [false, true]) {
+        const w = await open(IPAD);
+        ticks(w);
+        let answer = () => {};
+        on[cmd] = (async () => {
+          await new Promise<void>((ok) => (answer = ok));
+          w.store.send([{ type: "upsert", node: rec("new", null, 9000, "") }]);
+          return { newNode: "new", expand: ["b2"], moved: false };
+        }) as never;
+        w.ws().setCollapsed("b2", true);
+        w.edit("d");
+        void w.ctl.performDecision("d", gesture, 5, 5, "Delta");
+        await settle(0);
+        if (dismissed) w.ws().clearFocus();
+        answer();
+        await settle(0);
+        expect(w.mirror.get("new")).toBeTruthy();
+        expect(w.ws().collapsed.has("b2")).toBe(false); // what the answer opens is opened either way
+        expect(w.at()).toEqual(dismissed ? [null, null] : ["new", START]);
+        off();
+      }
+    }
+  });
   it("the keyboard's own hide key, then the row goes: the edit ends with it, the caret not moved and the keyboard not brought back", async () => {
     const w = await open(IPAD);
     const k = hideKey(w, "b21");

@@ -54,6 +54,11 @@ function ws() {
  * hide key (`keyboardPutDown`; never on the Mac). What every mobile route asks before it keeps a caret. */
 export const editLive = (): boolean => ws().focusId !== null && !keyboardPutDown();
 
+/** On mobile, the edit a gesture began in has been put down while the store was answering it (Dismiss right
+ * after a Return). A caret placed now would start no keyboard and type nothing, and later gestures would
+ * take it for an edit. */
+const editEnded = (): boolean => !caps.caretMakes && !editLive();
+
 function rowIndex(id: string): number {
   return currentRows.findIndex((r) => r.kind === "node" && r.nodeId === id);
 }
@@ -148,7 +153,7 @@ export async function performDecision(
         ws().hideCompleted,
         isDrillRoot,
       );
-      await applyOut(out);
+      await applyOut(editEnded() ? { ...out, newNode: null } : out);
       break;
     }
     case "toggleComplete":
@@ -229,14 +234,14 @@ export async function toggleCompleted(
   await api.toggleCompleted(nodeId);
   if (!completing) return;
   const s = ws();
-  if (!opts.spawnNext) return;
+  if (!opts.spawnNext || editEnded()) return;
   // Never spawn for the drill root — the sibling would render outside the drilled view.
   if (s.drill === nodeId) return;
   const sibs = mirror.childrenOf(node.parent);
   const isLast = sibs.length > 0 && sibs[sibs.length - 1] === nodeId;
   if (isLast) {
     const out = await api.insertSiblingAfter(nodeId, inheritableKind(node.kind));
-    await applyOut(out);
+    await applyOut(editEnded() ? { ...out, newNode: null } : out);
   } else {
     const next = neighborNode(nodeId, 1);
     if (next) s.focusNode(next.nodeId, "main", { type: "end" });
@@ -503,7 +508,7 @@ const TEMPLATE_ACTION_PREFIX = "tpl-";
  * live editor hands its keyboard on and a fresh one starts none. */
 export async function applyTemplate(nodeId: string, templateId: string) {
   await api.applyPromptTemplate(nodeId, templateId);
-  if (!caps.caretMakes && !editLive()) return;
+  if (editEnded()) return;
   ws().focusNode(nodeId, "main", { type: "start" });
 }
 
@@ -1035,7 +1040,7 @@ export async function pasteNodesBelow(nodeId: string, trees: ClipNode[], opts: {
     s.hideCompleted,
     isDrillRoot,
   );
-  if (opts.focus === false || (!caps.caretMakes && !editLive())) {
+  if (opts.focus === false || editEnded()) {
     if (out.expand.length > 0) ws().expandMany(out.expand);
     return;
   }
