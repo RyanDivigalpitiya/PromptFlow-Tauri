@@ -2,11 +2,11 @@
  "schema": 1,
  "_doc": "The latest GREEN Phase 3 simulator check (scripts/sim-phase3-check.sh), copied in at step 3.5 (design-p3 §7) — EVIDENCE, never an oracle: nothing reads it to judge a run (the judge's inputs are ipad-parity.expect.json and ipad-parity.desktop.json). docs/mobile/ipad-parity.md's simulator column is filled from it. Node ids are the harness's throwaway store's.",
  "run": {
-  "evidence": "target/sim-phase3-check/20261223-004623",
-  "sha": "66a6436",
+  "evidence": "target/sim-phase3-check/20261223-041410",
+  "sha": "40eda89",
   "app": "mobile-app/PromptFlow.app",
   "simulator": "90246A0F-7BF0-4713-A9A5-B542E2FFD926 (iPad Pro 13-inch (M5), iOS 26.5)",
-  "store": "pf3-20261223-004623.sqlite",
+  "store": "pf3-20261223-041410.sqlite",
   "gating": [
    "launch",
    "assistant",
@@ -24,7 +24,7 @@
    "caret"
   ],
   "steps": "launch,first-focus,menu,keys,effects,shots",
-  "date": "Wed Dec 23 00:46:23 EST 2026"
+  "date": "Wed Dec 23 04:14:11 EST 2026"
  },
  "groups": {
   "launch": "pass",
@@ -3610,7 +3610,7 @@
    ],
    "text": "undo me",
    "pre": "undo me",
-   "gap": 3627
+   "gap": 3450
   },
   {
    "group": "history",
@@ -3634,7 +3634,7 @@
    ],
    "text": "undo me",
    "pre": "undo me",
-   "gap": 3365
+   "gap": 3547
   },
   {
    "group": "caret",
@@ -3645,13 +3645,13 @@
    "group": "caret",
    "step": "nothing focused, ↓: the caret Escape put away is back in its row at its old offset, and a typed letter lands there",
    "verdict": "pass",
-   "leaf": "45ca45cf-64e1-4619-8470-1d5fc37d6ed6",
+   "leaf": "eee25c9b-afa6-4341-b0f5-1b5d5b210ef0",
    "away": [
     null,
     "body"
    ],
    "back": [
-    "45ca45cf-64e1-4619-8470-1d5fc37d6ed6",
+    "eee25c9b-afa6-4341-b0f5-1b5d5b210ef0",
     "editor",
     [
      3,
@@ -3668,13 +3668,13 @@
    "group": "caret",
    "step": "nothing focused, ↑: the caret Escape put away is back in its row at its old offset, and a typed letter lands there",
    "verdict": "pass",
-   "leaf": "65bcab35-d363-439e-b10f-c2094541e096",
+   "leaf": "d9cfef81-d212-48c5-bead-50063854727a",
    "away": [
     null,
     "body"
    ],
    "back": [
-    "65bcab35-d363-439e-b10f-c2094541e096",
+    "d9cfef81-d212-48c5-bead-50063854727a",
     "editor",
     [
      3,
@@ -3686,6 +3686,75 @@
     4,
     4
    ]
+  },
+  {
+   "group": "caret",
+   "step": "⌘4: the row becomes a divider and the next letter goes in at the start of the row below",
+   "verdict": "pass",
+   "want": "093fad25-f4de-4515-94cc-3e41c3bc96d7",
+   "focus": "093fad25-f4de-4515-94cc-3e41c3bc96d7",
+   "sel": [
+    0,
+    0
+   ],
+   "typed_in": "093fad25-f4de-4515-94cc-3e41c3bc96d7",
+   "len": [
+    36,
+    37
+   ],
+   "text": null
+  },
+  {
+   "group": "caret",
+   "step": "⌘⇧E: the caret's row is collapsed away and the next letter goes in at the end of its root",
+   "verdict": "pass",
+   "want": "85144da3-2d3c-45e2-bfad-7a0aca9eaf4c",
+   "focus": "85144da3-2d3c-45e2-bfad-7a0aca9eaf4c",
+   "sel": [
+    3,
+    3
+   ],
+   "typed_in": "85144da3-2d3c-45e2-bfad-7a0aca9eaf4c",
+   "len": [
+    3,
+    4
+   ],
+   "text": "ctxZ"
+  },
+  {
+   "group": "caret",
+   "step": "⌘Z of a Return: the row is whole again and the next letter goes in at the join",
+   "verdict": "pass",
+   "want": "4a473af9-f2ca-4005-82de-967d51a2fb53",
+   "focus": "4a473af9-f2ca-4005-82de-967d51a2fb53",
+   "sel": [
+    2,
+    2
+   ],
+   "typed_in": "4a473af9-f2ca-4005-82de-967d51a2fb53",
+   "len": [
+    3,
+    4
+   ],
+   "text": "abZc"
+  },
+  {
+   "group": "caret",
+   "step": "⌘O, then ⌘[: the caret stays in its row through both, and the next letter goes in there",
+   "verdict": "pass",
+   "want": "aa4cf90f-d7c5-482d-b2bb-9f54c25a31fa",
+   "focus": "aa4cf90f-d7c5-482d-b2bb-9f54c25a31fa",
+   "sel": [
+    3,
+    3
+   ],
+   "typed_in": "aa4cf90f-d7c5-482d-b2bb-9f54c25a31fa",
+   "len": [
+    3,
+    4
+   ],
+   "text": "abcZ",
+   "zoomed_focus": "aa4cf90f-d7c5-482d-b2bb-9f54c25a31fa"
   },
   {
    "group": "caret",
@@ -3714,26 +3783,26 @@
    "group": "clipboard",
    "step": "⌘V of them into a row pastes two NODES below it, its siblings, the caret at the end of the last — and nothing into the row's text",
    "verdict": "pass",
-   "leaf": "a2a56ba0-c45b-4f3a-bad1-df836f10c21b",
+   "leaf": "b99fb2a1-c773-4392-8682-c4f750e95db1",
    "new": [
-    "b60b6d87-9bb7-450a-bc24-6f0716f37492",
-    "8fcd3838-97ff-4570-8d39-df0b0548be19"
+    "38ab1301-b17e-405a-a5a4-9f878915e1bb",
+    "63c91fac-d051-4e97-8ac1-ec2e5ea93107"
    ],
    "below": [
-    "b60b6d87-9bb7-450a-bc24-6f0716f37492",
-    "8fcd3838-97ff-4570-8d39-df0b0548be19"
+    "38ab1301-b17e-405a-a5a4-9f878915e1bb",
+    "63c91fac-d051-4e97-8ac1-ec2e5ea93107"
    ],
    "walk": [
     [
-     "8fcd3838-97ff-4570-8d39-df0b0548be19",
+     "63c91fac-d051-4e97-8ac1-ec2e5ea93107",
      3
     ],
     [
-     "b60b6d87-9bb7-450a-bc24-6f0716f37492",
+     "38ab1301-b17e-405a-a5a4-9f878915e1bb",
      5
     ],
     [
-     "a2a56ba0-c45b-4f3a-bad1-df836f10c21b",
+     "b99fb2a1-c773-4392-8682-c4f750e95db1",
      3
     ]
    ],
@@ -3816,7 +3885,7 @@
   },
   "typing latency (keydown to paint, ms)": {
    "n": 200,
-   "p50": 16.0
+   "p50": 21.5
   },
   "type-math": {
    "text": "12*3=",
@@ -3857,11 +3926,6 @@
   },
   "Escape after typing (a misspelt word)": {
    "presses": [
-    {
-     "reached": 0,
-     "focused": true,
-     "text": "abc teh"
-    },
     {
      "reached": 1,
      "focused": false,
