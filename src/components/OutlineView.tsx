@@ -697,6 +697,7 @@ export function OutlineView() {
         <button
           className="add-child-btn"
           style={{ width: OutlineLayout.bulletHitSize(fontSize), fontSize }}
+          onMouseDown={caps.rowActionsKeepCaret ? (e) => e.preventDefault() : undefined} // as `AddChildRow`'s
           onClick={() => void addAtBottom()}
         >
           +

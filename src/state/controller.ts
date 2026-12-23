@@ -18,7 +18,7 @@ import { noteTrackerAction } from "./tracker";
 import { markCompleting } from "./rowAnim";
 import { useSelection, type SelectionResolved } from "./selection";
 import { beginTouchSelection } from "./touchSelect";
-import { useWindowState, type CaretIntent, type FocusField } from "./windowState";
+import { useWindowState, windowLabel, type CaretIntent, type FocusField } from "./windowState";
 import { caps } from "../lib/platform";
 import { askOpen } from "./ask";
 import { keyboardPutDown } from "./keyboard";
@@ -624,6 +624,36 @@ function fieldHasFocus(): boolean {
 
 // MARK: Row affordances
 
+/** The "+" presses whose answer has not come yet (mobile), each with the row its delta gave the caret. */
+const adding: { id: string | null }[] = [];
+
+/** A row made by a "+". On the Mac the caret goes into it at the store's answer, as ever. On iOS that is too
+ * late with nothing being edited: a focus made after an await starts no keyboard, and the row could not be
+ * typed into. The store's own delta comes first, through a Tauri event listener, and a focus made there
+ * does: so the row takes the caret in the commit that draws it (`caretOnInserted`), and the answer only
+ * expands. With a row being edited that commit also ends its edit, so a keyboard already up never moves. */
+async function addRow(make: () => Promise<{ newNode: string | null; expand: string[] }>) {
+  if (!caps.caretSameStep) return applyOut(await make());
+  const mine: { id: string | null } = { id: null };
+  adding.push(mine);
+  try {
+    const out = await make();
+    if (out.newNode !== null && out.newNode === mine.id) ws().expandMany(out.expand);
+    else await applyOut(out); // the answer outran its delta, or the delta was another gesture's row
+  } finally {
+    adding.splice(adding.indexOf(mine), 1);
+  }
+}
+
+/** A delta inserted `ids` (`mirror.onInserted`): the one row a waiting "+" of THIS window asked for. */
+export function caretOnInserted(ids: readonly string[], origin: string) {
+  if (origin !== windowLabel || ids.length !== 1) return;
+  const next = adding.find((a) => a.id === null);
+  if (!next) return;
+  next.id = ids[0];
+  ws().focusNode(ids[0], "main", { type: "start" });
+}
+
 /** The row's trailing "+" — first child for an EXPANDED parent, sibling below for a
  * leaf or a COLLAPSED parent (adding into a closed list you can't see would be
  * disorienting); the DRILL ROOT forces the child branch (its siblings aren't
@@ -640,31 +670,21 @@ export async function addRelative(nodeId: string) {
     mirror.hasChildren(nodeId) &&
     s.collapsed.has(nodeId)
   ) {
-    const out = await api.insertSiblingAfter(nodeId, inheritableKind(node.kind));
-    await applyOut(out);
+    await addRow(() => api.insertSiblingAfter(nodeId, inheritableKind(node.kind)));
     return;
   }
-  const out = await api.insertNewNodeRelative(
-    nodeId,
-    isDrillRoot,
-    s.hideCompleted,
-  );
-  await applyOut(out);
+  await addRow(() => api.insertNewNodeRelative(nodeId, isDrillRoot, s.hideCompleted));
 }
 
 /** The per-level "+" placeholder at the bottom of an expanded child list. */
 export async function appendChildAt(parentId: string) {
-  const out = await api.appendChild(parentId);
-  await applyOut(out);
+  await addRow(() => api.appendChild(parentId));
 }
 
 /** The bottom-of-list "+" placeholder: append a root (or a child of the drill root). */
 export async function addAtBottom() {
-  const s = ws();
-  const out = s.drill
-    ? await api.appendChild(s.drill)
-    : await api.appendRoot();
-  await applyOut(out);
+  const { drill } = ws();
+  await addRow(() => (drill ? api.appendChild(drill) : api.appendRoot()));
 }
 
 export async function setKindGuarded(nodeId: string, kind: NodeKind) {
@@ -1313,7 +1333,7 @@ function asideClosed() {
 
 /** App's one install of the caret's keeper: the three sheets' open / close and, on mobile
  * (`caps.caretSameStep`), the two places a row can stop being drawn — this window's collapse and Hide
- * Completed, and the outline's structure. A zoom is not among them: `navigate` and `drillInto` place the
+ * Completed, and the outline's structure — and the row a "+" is waiting for. A zoom is not among them: `navigate` and `drillInto` place the
  * caret themselves in the same run, and a hook would move it first and hand them the wrong row. Returns
  * the uninstall. */
 export function installCaretKeeper(): () => void {
@@ -1337,6 +1357,7 @@ export function installCaretKeeper(): () => void {
         if (s.focusId !== prev.focusId && s.focusId !== null && rowIndex(s.focusId) < 0) endUndrawnFocus(FOCUS_AHEAD_MS);
       }),
       subscribeStructure(keepCaretDrawn),
+      mirror.onInserted(caretOnInserted),
     );
   }
   return () => {

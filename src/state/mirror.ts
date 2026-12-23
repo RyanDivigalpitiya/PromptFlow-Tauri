@@ -36,6 +36,7 @@ const structureListeners = new Set<() => void>();
 const nodeListeners = new Map<string, Set<() => void>>();
 const nodeVersions = new Map<string, number>();
 let deletedHooks: ((ids: Set<string>, prior: ReadonlyMap<string, string>) => void)[] = [];
+let insertedHooks: ((ids: readonly string[], origin: string) => void)[] = [];
 
 let undoState = { canUndo: false, canRedo: false };
 let undoVersion = 0;
@@ -251,6 +252,7 @@ function applyDelta(delta: Delta) {
     }
     for (const id of touched) if (nodes.has(id)) bumpNode(id);
     if (deleted.size > 0) deletedHooks.forEach((h) => h(deleted, prior));
+    if (inserted.length > 0) insertedHooks.forEach((h) => h(inserted, delta.origin));
     if (structural) notifyStructure();
   };
   // A kind change is not structural but still reaches the seam — it resizes a row.
@@ -438,6 +440,14 @@ export const mirror = {
     deletedHooks.push(hook);
     return () => {
       deletedHooks = deletedHooks.filter((h) => h !== hook);
+    };
+  },
+  /** Register a hook fired with the ids a delta inserted and the delta's origin (the window's label for a
+   * command of its own), before the rows render: what it sets is in the commit that draws them. */
+  onInserted(hook: (ids: readonly string[], origin: string) => void): () => void {
+    insertedHooks.push(hook);
+    return () => {
+      insertedHooks = insertedHooks.filter((h) => h !== hook);
     };
   },
 };

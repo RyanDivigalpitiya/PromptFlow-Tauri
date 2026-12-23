@@ -767,6 +767,9 @@ export const AddChildRow = memo(function AddChildRow(p: {
       <button
         className="add-child-btn"
         style={{ width: OutlineLayout.bulletHitSize(p.fontSize) }}
+        // Mobile: as the row's own + (`keepCaret`), so an edit under way hands its keyboard to the new row
+        // in one commit; a press that blurred it first would bounce the keyboard. Nothing on the Mac.
+        onMouseDown={caps.rowActionsKeepCaret ? (e) => e.preventDefault() : undefined}
         onClick={() => p.onAdd(p.parentId)}
         aria-label={
           p.hiddenCount != null

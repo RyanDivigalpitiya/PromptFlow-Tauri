@@ -12797,7 +12797,8 @@ const touch = await (async () => {
     window.__PF_QA_ASYNC_IPC = true;
     window.__PF_QA_ANSWER = (cmd, args) => {
       if (cmd !== "insert_new_node_relative" || args.node !== "n4") return undefined;
-      window.__PF_QA_DELTA([{ type: "upsert", node: n }]);
+      // The window's own origin, as the store's command sends it: the + takes only its own window's row.
+      window.__PF_QA_DELTA([{ type: "upsert", node: n }], "main");
       return { newNode: n.id, expand: [], moved: false };
     };
   }, G4A_NEW);
@@ -34492,6 +34493,13 @@ const mobileCaret = await (async () => {
       if (cmd === "delete_node") return window.__PF_QA_DELTA(window.__DEL(a.node), "main"), later();
       if (cmd === "undo" && window.__UNDO) return window.__PF_QA_DELTA(window.__UNDO, "undo"), later();
       if (cmd === "move_node_to") return window.__PF_QA_DELTA([window.__UP(a.node, { parent: a.newParent, position: -1024 })], "main"), later({ expand: a.newParent ? [a.newParent] : [] });
+      if (cmd === "append_child" || cmd === "append_root") {
+        const rec = { ...M().get("ca"), id: `cnew${(window.__N = (window.__N ?? 0) + 1)}`, parent: a.parent ?? null, text: "", position: 90000 + window.__N };
+        window.__PF_QA_DELTA([{ type: "upsert", node: rec }], "main");
+        // The delta's listener has returned; the command's answer is still 20 ms away.
+        (window.__AT_DELTA ??= []).push(window.__rowOf(document.activeElement));
+        return later({ newNode: rec.id });
+      }
       if (cmd === "paste_nodes") {
         const at = M().get(a.target);
         const rec = { ...at, id: "cpasted", text: a.trees.at(-1).text, position: at.position + 1 };
@@ -34751,6 +34759,22 @@ const mobileCaret = await (async () => {
       await tapSel(pg, NAV("Forward"), 250);
       L.q7none.push(await caret38(pg));
       checks.push([`38 Q7 (${name}): …and with nothing being edited, the swipe and › focus nothing`, same(L.q7none.map((c) => c.drill), ["cb", "cb2"]) && L.q7none.every(nowhere)]);
+      await pg.close();
+
+      // Q8 — a "+" (a list's, then the bottom one) with nothing being edited, then from an edit. The first two rows
+      // could not be typed into before: focused at the answer, too late for iOS to start a keyboard.
+      pg = await open38(idiom);
+      L.q8 = [];
+      for (const [sel, from] of [[".add-child-row .add-child-btn", null], [".bottom-add .add-child-btn", null], [".add-child-row .add-child-btn", "ca"], [".bottom-add .add-child-btn", "ca"]]) {
+        if (from) await tapRow(pg, from);
+        else await dismiss38(pg);
+        await track(pg);
+        await tapSel(pg, sel, 300);
+        const ev = await events(pg);
+        L.q8.push({ from, at: await caret38(pg), atDelta: await pg.evaluate(() => window.__AT_DELTA.at(-1)), new: await pg.evaluate(() => `cnew${window.__N}`), downs: downs(ev), step: sameStep(ev, await pg.evaluate(() => `cnew${window.__N}`)), lost: ev.some((e) => e.k === "out" && e.to === null) });
+      }
+      checks.push([`38 Q8 (${name}): "+" with nothing being edited, a list's and the bottom one: the new row's editor has the focus when the store's delta RETURNS, before the command's answer`, L.q8.slice(0, 2).every((q) => q.atDelta === q.new && at(q.at, q.new, 0))]);
+      checks.push([`38 Q8 (${name}): …from a row being edited: its press prevented, and the edit goes to the new row in one commit, with no moment between`, L.q8.slice(2).every((q) => q.atDelta === q.new && at(q.at, q.new, 0) && same(q.downs, [true]) && q.step && !q.lost)]);
       await pg.close();
 
       // Q9 — an abandoned EMPTY row: on the iPhone the pane's button, whose drawer any focus would close again; on

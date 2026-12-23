@@ -351,6 +351,95 @@ describe("mobile: a zoom, Back, Forward, Home and the swipe's `navigate`", () =>
   });
 });
 
+describe("mobile: a \"+\" with nothing being edited", () => {
+  const made = (id = "n") => rec(id, null, 9000, "");
+  const insert = (w: App, id = "n", origin = "main") => w.store.send([{ type: "upsert", node: made(id) }], origin);
+
+  it("the new row takes the caret in the commit of the store's own delta, before the answer; the answer only expands", async () => {
+    const w = await open(IPAD);
+    on.appendRoot = (async () => {
+      insert(w);
+      expect(w.at()).toEqual(["n", START]);
+      w.draw();
+      w.edit("a"); // he has tapped another row by the time the answer comes
+      return { newNode: "n", expand: ["b"], moved: false };
+    }) as never;
+    w.ws().collapseAll(["b"]);
+    await w.ctl.addAtBottom();
+    expect([w.ws().focusId, w.ws().collapsed.has("b")]).toEqual(["a", false]);
+  });
+
+  it("every \"+\" goes that way: a list's, a row's, and a collapsed row's", async () => {
+    const w = await open(IPAD);
+    let n = 0;
+    for (const cmd of ["appendChild", "insertNewNodeRelative", "insertSiblingAfter"])
+      on[cmd] = (async () => {
+        w.ws().clearFocus();
+        insert(w, `n${++n}`);
+        const at = w.ws().focusId;
+        w.draw();
+        expect(at, cmd).toBe(`n${n}`);
+        return { newNode: `n${n}`, expand: [], moved: false };
+      }) as never;
+    await w.ctl.appendChildAt("b");
+    await w.ctl.addRelative("a");
+    w.ws().setCollapsed("b", true);
+    await w.ctl.addRelative("b");
+    expect(n).toBe(3);
+  });
+
+  it("the answer first: the focus waits for the row, and the delta that draws it finds it there", async () => {
+    const w = await open(IPAD);
+    on.appendRoot = async () => ({ newNode: "n", expand: [], moved: false });
+    await w.ctl.addAtBottom();
+    expect(w.at()).toEqual(["n", START]);
+    insert(w);
+    w.draw();
+    await settle(2000);
+    expect(w.at()).toEqual(["n", START]);
+  });
+
+  it("another device's row between the press and its delta takes nothing; another gesture's of this window (a Return just before) does not use the \"+\" up", async () => {
+    const w = await open(IPAD);
+    on.appendRoot = (async () => {
+      insert(w, "theirs", "sync");
+      insert(w, "peer", "w1");
+      expect(w.ws().focusId).toBeNull();
+      insert(w, "return");
+      insert(w, "n");
+      expect(w.ws().focusId, "one press, one row").toBe("return");
+      w.draw();
+      return { newNode: "n", expand: [], moved: false };
+    }) as never;
+    await w.ctl.addAtBottom();
+    expect(w.at()).toEqual(["n", START]);
+  });
+
+  it("a refused \"+\" leaves nothing waiting; two presses each get their row", async () => {
+    const w = await open(IPAD);
+    on.appendRoot = async () => {
+      throw "refused";
+    };
+    await expect(w.ctl.addAtBottom()).rejects.toBe("refused");
+    insert(w, "later");
+    expect(w.ws().focusId).toBeNull();
+    const answers: (() => void)[] = [];
+    on.appendRoot = (() => {
+      const newNode = `n${answers.length + 1}`;
+      return new Promise<Out>((ok) => answers.push(() => ok({ newNode, expand: [], moved: false })));
+    }) as never;
+    const both = [w.ctl.addAtBottom(), w.ctl.addAtBottom()];
+    await settle(0);
+    insert(w, "n1");
+    expect(w.ws().focusId).toBe("n1");
+    insert(w, "n2");
+    expect(w.ws().focusId).toBe("n2");
+    answers.forEach((a) => a());
+    await Promise.all(both);
+    expect(w.ws().focusId).toBe("n2");
+  });
+});
+
 describe("mobile: a focus never stays on a row nobody draws, and none is made", () => {
   it("a row hidden by something no hook hears: the edit ends (its editor is gone)", async () => {
     const w = await open(IPAD);
@@ -474,6 +563,17 @@ describe("the Mac, unchanged: it waits, and it makes a caret where there was non
     expect(w.ws().focusId).toBe("a");
     await done;
     expect(w.at()).toEqual(["b", START]);
+  });
+
+  it("a \"+\" focuses its row at the store's answer, not at the delta", async () => {
+    const w = await open(MAC);
+    on.appendRoot = (async () => {
+      w.store.send([{ type: "upsert", node: rec("n", null, 9000, "") }]);
+      expect(w.ws().focusId).toBeNull();
+      return { newNode: "n", expand: [], moved: false };
+    }) as never;
+    await w.ctl.addAtBottom();
+    expect(w.at()).toEqual(["n", START]);
   });
 
   it("a zoom and Back put a caret where there was none", async () => {
