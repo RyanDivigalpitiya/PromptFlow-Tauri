@@ -704,10 +704,10 @@ def caret_comes_back():
 
 def escape_after_typing():
     """Informational: how many Escapes put the caret away right after typing. Autocorrect is on in a row
-    since 2026-12-04, and a run of 2026-12-23 saw the first Escape after a typed letter never reach the
-    page. Once with the word still open, once with a space after it; `escape-*.png` is the screen just
-    before the first Escape."""
-    for name, typed in (("word open", "Y"), ("a space after it", "Y ")):
+    since 2026-12-04, and one run of 2026-12-23 saw the first Escape after a typed `Z` never reach the
+    page. The same letter; a word autocorrect would change, still open; the same with a space after it.
+    `escape-*.png` is the screen just before the first Escape."""
+    for name, typed in (("a letter", "Z"), ("a misspelt word", " teh"), ("the word and a space", " teh ")):
         staged_leaf()
         sim(f"text:{typed}", "sleep:1200")
         subprocess.run(["xcrun", "simctl", "io", udid, "screenshot", os.path.join(out, f"escape-{name.replace(' ', '-')}.png")], capture_output=True)

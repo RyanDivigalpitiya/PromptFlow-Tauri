@@ -2,11 +2,11 @@
  "schema": 1,
  "_doc": "The latest GREEN Phase 3 simulator check (scripts/sim-phase3-check.sh), copied in at step 3.5 (design-p3 §7) — EVIDENCE, never an oracle: nothing reads it to judge a run (the judge's inputs are ipad-parity.expect.json and ipad-parity.desktop.json). docs/mobile/ipad-parity.md's simulator column is filled from it. Node ids are the harness's throwaway store's.",
  "run": {
-  "evidence": "target/sim-phase3-check/20261127-082657",
-  "sha": "3158d39",
-  "app": "final2/PromptFlow.app",
+  "evidence": "target/sim-phase3-check/20261223-004623",
+  "sha": "66a6436",
+  "app": "mobile-app/PromptFlow.app",
   "simulator": "90246A0F-7BF0-4713-A9A5-B542E2FFD926 (iPad Pro 13-inch (M5), iOS 26.5)",
-  "store": "pf3-20261127-082657.sqlite",
+  "store": "pf3-20261223-004623.sqlite",
   "gating": [
    "launch",
    "assistant",
@@ -24,7 +24,7 @@
    "caret"
   ],
   "steps": "launch,first-focus,menu,keys,effects,shots",
-  "date": "Fri Nov 27 08:26:57 EST 2026"
+  "date": "Wed Dec 23 00:46:23 EST 2026"
  },
  "groups": {
   "launch": "pass",
@@ -782,6 +782,28 @@
     "key": "d",
     "verdict": "pass"
    },
+   "⌘KeyO": {
+    "combo": "cmd+o",
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "prevented": true,
+    "target": "editor",
+    "key": "o",
+    "verdict": "pass"
+   },
+   "⌘⇧KeyO": {
+    "combo": "cmd+shift+o",
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "prevented": true,
+    "target": "editor",
+    "key": "o",
+    "verdict": "pass"
+   },
    "⌘KeyZ": {
     "combo": "cmd+z",
     "arrived": true,
@@ -1285,7 +1307,7 @@
     "count": 1,
     "trusted": true,
     "via": "native",
-    "prevented": false,
+    "prevented": true,
     "target": "body",
     "key": "ArrowUp",
     "verdict": "pass"
@@ -1296,7 +1318,7 @@
     "count": 1,
     "trusted": true,
     "via": "native",
-    "prevented": false,
+    "prevented": true,
     "target": "body",
     "key": "ArrowDown",
     "verdict": "pass"
@@ -1552,6 +1574,28 @@
     "prevented": true,
     "target": "body",
     "key": "d",
+    "verdict": "pass"
+   },
+   "⌘KeyO": {
+    "combo": "cmd+o",
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "prevented": true,
+    "target": "body",
+    "key": "o",
+    "verdict": "pass"
+   },
+   "⌘⇧KeyO": {
+    "combo": "cmd+shift+o",
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "prevented": true,
+    "target": "body",
+    "key": "o",
     "verdict": "pass"
    },
    "⌘KeyZ": {
@@ -1930,6 +1974,28 @@
     "key": "d",
     "verdict": "pass"
    },
+   "ArrowUp": {
+    "combo": "up",
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "prevented": false,
+    "target": "editor",
+    "key": "ArrowUp",
+    "verdict": "pass"
+   },
+   "ArrowDown": {
+    "combo": "down",
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "prevented": false,
+    "target": "editor",
+    "key": "ArrowDown",
+    "verdict": "pass"
+   },
    "⇧Quote": {
     "combo": "shift+'",
     "arrived": true,
@@ -2127,6 +2193,28 @@
     "prevented": false,
     "target": "editor",
     "key": "d",
+    "verdict": "pass"
+   },
+   "⌘KeyO": {
+    "combo": "cmd+o",
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "prevented": false,
+    "target": "editor",
+    "key": "o",
+    "verdict": "pass"
+   },
+   "⌘⇧KeyO": {
+    "combo": "cmd+shift+o",
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "prevented": false,
+    "target": "editor",
+    "key": "o",
     "verdict": "pass"
    },
    "⌘KeyZ": {
@@ -3317,53 +3405,57 @@
    "group": "typing",
    "step": "type-smart",
    "verdict": "pass",
-   "text": "\"hi\" it's -- ...",
+   "text": "\"Hi\" it's -- ...",
    "sel": [
     16,
     16
    ],
-   "want": "\"hi\" it's -- ...",
+   "want": "\"Hi\" it's -- ...",
    "substituted": false,
-   "replacement": false
+   "replacement": false,
+   "desktop": "\"hi\" it's -- ..."
   },
   {
    "group": "typing",
    "step": "type-teh",
    "verdict": "pass",
-   "text": "teh ",
+   "text": "The ",
    "sel": [
     4,
     4
    ],
-   "want": "teh ",
+   "want": "The ",
    "substituted": false,
-   "replacement": false
+   "replacement": true,
+   "desktop": "teh "
   },
   {
    "group": "typing",
    "step": "type-a",
    "verdict": "pass",
-   "text": "a",
+   "text": "A",
    "sel": [
     1,
     1
    ],
-   "want": "a",
+   "want": "A",
    "substituted": false,
-   "replacement": false
+   "replacement": false,
+   "desktop": "a"
   },
   {
    "group": "typing",
    "step": "type-burst",
    "verdict": "pass",
-   "text": "The quick brown fox jumps over 13 lazy dogs; then (maybe) 42 more: x=y+z! Is it? [yes] {no} <ok> @home #tag $5 %10 ^up &and *star _under |pipe ~tilde a/b\\c. Zebras 7 8 9 and QUICK words, done. more pl",
+   "text": "The quick brown fox jumps over 13 lazy dogs; then (maybe) 42 more: x=y+z! Is it? [yes] {no} <ok> @home #tag $5 %10 ^up &and *star _under |pipe ~tilde a/b\\c. Zebras 7 8 9 and QUICK words, done. More pl",
    "sel": [
     200,
     200
    ],
-   "want": "The quick brown fox jumps over 13 lazy dogs; then (maybe) 42 more: x=y+z! Is it? [yes] {no} <ok> @home #tag $5 %10 ^up &and *star _under |pipe ~tilde a/b\\c. Zebras 7 8 9 and QUICK words, done. more pl",
+   "want": "The quick brown fox jumps over 13 lazy dogs; then (maybe) 42 more: x=y+z! Is it? [yes] {no} <ok> @home #tag $5 %10 ^up &and *star _under |pipe ~tilde a/b\\c. Zebras 7 8 9 and QUICK words, done. More pl",
    "substituted": false,
-   "replacement": false
+   "replacement": false,
+   "desktop": "The quick brown fox jumps over 13 lazy dogs; then (maybe) 42 more: x=y+z! Is it? [yes] {no} <ok> @home #tag $5 %10 ^up &and *star _under |pipe ~tilde a/b\\c. Zebras 7 8 9 and QUICK words, done. more pl"
   },
   {
    "group": "typing",
@@ -3518,7 +3610,7 @@
    ],
    "text": "undo me",
    "pre": "undo me",
-   "gap": 2887
+   "gap": 3627
   },
   {
    "group": "history",
@@ -3542,12 +3634,58 @@
    ],
    "text": "undo me",
    "pre": "undo me",
-   "gap": 2937
+   "gap": 3365
   },
   {
    "group": "caret",
    "step": "↓ moves to the next row, ↑ comes back",
    "verdict": "pass"
+  },
+  {
+   "group": "caret",
+   "step": "nothing focused, ↓: the caret Escape put away is back in its row at its old offset, and a typed letter lands there",
+   "verdict": "pass",
+   "leaf": "45ca45cf-64e1-4619-8470-1d5fc37d6ed6",
+   "away": [
+    null,
+    "body"
+   ],
+   "back": [
+    "45ca45cf-64e1-4619-8470-1d5fc37d6ed6",
+    "editor",
+    [
+     3,
+     3
+    ]
+   ],
+   "typed": "abcZ",
+   "sel": [
+    4,
+    4
+   ]
+  },
+  {
+   "group": "caret",
+   "step": "nothing focused, ↑: the caret Escape put away is back in its row at its old offset, and a typed letter lands there",
+   "verdict": "pass",
+   "leaf": "65bcab35-d363-439e-b10f-c2094541e096",
+   "away": [
+    null,
+    "body"
+   ],
+   "back": [
+    "65bcab35-d363-439e-b10f-c2094541e096",
+    "editor",
+    [
+     3,
+     3
+    ]
+   ],
+   "typed": "abcY",
+   "sel": [
+    4,
+    4
+   ]
   },
   {
    "group": "caret",
@@ -3565,6 +3703,45 @@
    "verdict": "pass",
    "pasteboard": "**hello**",
    "want": "**hello**"
+  },
+  {
+   "group": "clipboard",
+   "step": "⌘C over two selected rows puts their bullet list on the pasteboard",
+   "verdict": "pass",
+   "pasteboard": "- first\n- abc"
+  },
+  {
+   "group": "clipboard",
+   "step": "⌘V of them into a row pastes two NODES below it, its siblings, the caret at the end of the last — and nothing into the row's text",
+   "verdict": "pass",
+   "leaf": "a2a56ba0-c45b-4f3a-bad1-df836f10c21b",
+   "new": [
+    "b60b6d87-9bb7-450a-bc24-6f0716f37492",
+    "8fcd3838-97ff-4570-8d39-df0b0548be19"
+   ],
+   "below": [
+    "b60b6d87-9bb7-450a-bc24-6f0716f37492",
+    "8fcd3838-97ff-4570-8d39-df0b0548be19"
+   ],
+   "walk": [
+    [
+     "8fcd3838-97ff-4570-8d39-df0b0548be19",
+     3
+    ],
+    [
+     "b60b6d87-9bb7-450a-bc24-6f0716f37492",
+     5
+    ],
+    [
+     "a2a56ba0-c45b-4f3a-bad1-df836f10c21b",
+     3
+    ]
+   ],
+   "sel": [
+    3,
+    3
+   ],
+   "text": "abc"
   },
   {
    "group": "assistant",
@@ -3628,7 +3805,7 @@
  ],
  "informational": {
   "type-double-space": {
-   "text": "word. x",
+   "text": "Word. X",
    "sel": [
     7,
     7
@@ -3639,7 +3816,7 @@
   },
   "typing latency (keydown to paint, ms)": {
    "n": 200,
-   "p50": 15.0
+   "p50": 16.0
   },
   "type-math": {
    "text": "12*3=",
@@ -3652,7 +3829,7 @@
    "replacement": false
   },
   "type-math-spaced": {
-   "text": "x = 2+2=",
+   "text": "X = 2+2=",
    "sel": [
     8,
     8
@@ -3669,8 +3846,40 @@
    ],
    "k": 9
   },
+  "Escape after typing (a letter)": {
+   "presses": [
+    {
+     "reached": 1,
+     "focused": false,
+     "text": "the quick brown fox"
+    }
+   ]
+  },
+  "Escape after typing (a misspelt word)": {
+   "presses": [
+    {
+     "reached": 0,
+     "focused": true,
+     "text": "abc teh"
+    },
+    {
+     "reached": 1,
+     "focused": false,
+     "text": "the quick brown fox"
+    }
+   ]
+  },
+  "Escape after typing (the word and a space)": {
+   "presses": [
+    {
+     "reached": 1,
+     "focused": false,
+     "text": "the quick brown fox"
+    }
+   ]
+  },
   "⌘= held 1.5 s (editor)": {
-   "keydowns": 12,
+   "keydowns": 13,
    "repeats": 0,
    "via": [
     "menu"
