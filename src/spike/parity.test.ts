@@ -25,6 +25,7 @@ interface Fixture {
   caret: [number, number];
   keys: string | null;
   expect: { text: string; caret: [number, number] };
+  mobile?: { text: string; caret: [number, number]; replacement?: boolean };
   qaOnly?: boolean;
   caretInside?: boolean;
   informational?: boolean;
@@ -122,7 +123,10 @@ describe("parityFixtures.json (§9.3)", () => {
     for (const f of FIX.fixtures) {
       expect(GROUPS, f.id).toContain(f.group);
       expect(["bulletPoint", "checkbox", "promptDraft"], f.id).toContain(f.kind);
-      for (const [text, [s, e], staged] of [[f.text, f.caret, true], [f.expect.text, f.expect.caret, false]] as const) {
+      const results = f.mobile ? [f.expect, f.mobile] : [f.expect];
+      // The iPad's own result, where it differs from the desktop's on purpose: a typing row's only.
+      if (f.mobile) expect([f.group, f.informational ?? false, f.mobile.text !== f.expect.text], f.id).toEqual(["typing", false, true]);
+      for (const [text, [s, e], staged] of [[f.text, f.caret, true] as const, ...results.map((r) => [r.text, r.caret, false] as const)]) {
         expect(text, f.id).toBe(text.normalize("NFC"));
         expect(0 <= s && s <= e && e <= text.length, `${f.id}: caret [${s}, ${e}] in ${text.length}`).toBe(true);
         // Only a `caretInside` fixture stages a caret inside a pair, on purpose; no result ever has one.

@@ -1,5 +1,5 @@
 {
-  "_doc": "Phase 3's fixtures (design-p3 §9.3). Every `expect` is the DESKTOP page's result, measured by qa's section 20 (Playwright WebKit's mac editing commands) — never the iPad's. F4 stages the fixtures that are not `qaOnly` in file order; F3 sends `actionSteps` in order. `keys` is a simkeys step — a combination (several, space-separated, pressed in turn) or `text:` typed key by key; null for a fixture that is only staged (the actions, history and caret steps act on it). `informational` rows are recorded, never judged. Measured by qa at C1: two of the spec's guesses were the desktop's own — `del-md-cross` (⌥⌫ across the newline in a markdown prompt: the model path takes the word AND the newline, `- - two`@2) and `del-softwrap` (⌘⌫ stops at the visual line start at qa's 1024-px width) — and the desktop's values are written in. `expectClipboard` is what the page wrote to the clipboard (⇧⌘C's markdown), measured on the desktop page by qa. `acceptMobile` is a second result the simulator also accepts for a typing row: the iPad's Text Replacement (Q2: kept), which the desktop page cannot fire — so `type-omw` is judged, and fails on the phantom trailing newline the serializer used to add (review R9). `caretInside` marks a fixture staged with its caret INSIDE a surrogate pair on purpose — a caret WebKit itself never shows (review R6, round 2): the Mac moves it to the next caret position before it deletes, and so must the claim.",
+  "_doc": "Phase 3's fixtures (design-p3 §9.3). Every `expect` is the DESKTOP page's result, measured by qa's section 20 (Playwright WebKit's mac editing commands) — never the iPad's. F4 stages the fixtures that are not `qaOnly` in file order; F3 sends `actionSteps` in order. `keys` is a simkeys step — a combination (several, space-separated, pressed in turn) or `text:` typed key by key; null for a fixture that is only staged (the actions, history and caret steps act on it). `informational` rows are recorded, never judged. Measured by qa at C1: two of the spec's guesses were the desktop's own — `del-md-cross` (⌥⌫ across the newline in a markdown prompt: the model path takes the word AND the newline, `- - two`@2) and `del-softwrap` (⌘⌫ stops at the visual line start at qa's 1024-px width) — and the desktop's values are written in. `expectClipboard` is what the page wrote to the clipboard (⇧⌘C's markdown), measured on the desktop page by qa. `acceptMobile` is a second result the simulator also accepts for a typing row: the iPad's Text Replacement (Q2: kept), which the desktop page cannot fire — so `type-omw` is judged, and fails on the phantom trailing newline the serializer used to add (review R9). `mobile` is the ONE result the simulator takes for a typing row where the iPad differs from the desktop on purpose, since Ryan's two asks of 2026-12-04: autocorrect on (0a55211; `replacement` says the keyboard replaced the word) and an empty node starting with a capital, for that whole edit (ce556d6). `expect` stays the desktop's. `caretInside` marks a fixture staged with its caret INSIDE a surrogate pair on purpose — a caret WebKit itself never shows (review R6, round 2): the Mac moves it to the next caret position before it deletes, and so must the claim.",
   "fixtures": [
     {
       "id": "del-word",
@@ -1175,6 +1175,13 @@
           16,
           16
         ]
+      },
+      "mobile": {
+        "text": "\"Hi\" it's -- ...",
+        "caret": [
+          16,
+          16
+        ]
       }
     },
     {
@@ -1193,6 +1200,14 @@
           4,
           4
         ]
+      },
+      "mobile": {
+        "text": "The ",
+        "caret": [
+          4,
+          4
+        ],
+        "replacement": true
       }
     },
     {
@@ -1207,6 +1222,13 @@
       "keys": "text:a",
       "expect": {
         "text": "a",
+        "caret": [
+          1,
+          1
+        ]
+      },
+      "mobile": {
+        "text": "A",
         "caret": [
           1,
           1
@@ -1244,6 +1266,13 @@
       "keys": "text:The quick brown fox jumps over 13 lazy dogs; then (maybe) 42 more: x=y+z! Is it? [yes] {no} <ok> @home #tag $5 %10 ^up &and *star _under |pipe ~tilde a/b\\c. Zebras 7 8 9 and QUICK words, done. more pl",
       "expect": {
         "text": "The quick brown fox jumps over 13 lazy dogs; then (maybe) 42 more: x=y+z! Is it? [yes] {no} <ok> @home #tag $5 %10 ^up &and *star _under |pipe ~tilde a/b\\c. Zebras 7 8 9 and QUICK words, done. more pl",
+        "caret": [
+          200,
+          200
+        ]
+      },
+      "mobile": {
+        "text": "The quick brown fox jumps over 13 lazy dogs; then (maybe) 42 more: x=y+z! Is it? [yes] {no} <ok> @home #tag $5 %10 ^up &and *star _under |pipe ~tilde a/b\\c. Zebras 7 8 9 and QUICK words, done. More pl",
         "caret": [
           200,
           200

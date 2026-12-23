@@ -22,9 +22,10 @@ the full run later.
   the full run   deletes / moves (each fixture: F4, its keys, F10, against `expect` — the DESKTOP
                  page's result); typing (§9.5: four gating rows, four informational); actions,
                  format, history (F3's steps through UIKit, F6's WebKit undo, after the store's 2 s
-                 text coalescing has passed); caret (↑ / ↓ across rows, a MOUSE click on a static
-                 row's character k — aimed and checked as the Phase 10 pointer pass aims —, and an
-                 informational finger tap); assistant again, late; clipboard (⇧⌘C's markdown on the
+                 text coalescing has passed); caret (↑ / ↓ across rows; ↓ and ↑ with nothing focused
+                 bringing back the caret Escape put away, a typed letter landing there; a MOUSE click
+                 on a static row's character k — aimed and checked as the Phase 10 pointer pass aims —,
+                 and an informational finger tap); assistant again, late; clipboard (⇧⌘C's markdown on the
                  simulator's pasteboard, then two rows copied with ⌘C and pasted with ⌘V as NODES);
                  and, informational, ⌘= held for 1.5 s (key repeat).
 
@@ -432,7 +433,8 @@ def keyed_fixtures(group):
         # A press that must change nothing (⌘⌦: the Mac binds no command to it) gets longer to
         # show a wrong edit; its DOM is judged too, so an edit the store has not caught yet fails.
         time.sleep(1.0 if f["expect"]["text"] == f["text"] else 0.4)
-        d = settle_text(f["expect"]["text"], note=note)
+        mob = f.get("mobile")
+        d = settle_text((mob or f["expect"])["text"], note=note)
         e = edit_of(d)
         got_text, got_sel = (e.get("note"), e.get("noteSel")) if note else (e.get("text"), e.get("sel"))
         dom = e.get("noteDom") if note else e.get("domText")
@@ -450,7 +452,12 @@ def keyed_fixtures(group):
                 ok = ok or (got_text == alt["text"] and got_sel == alt["caret"])
                 step(group, f["id"], ok, **evidence, accepted=alt["text"])
                 continue
-            ok = ok and not evidence["substituted"] and not evidence["replacement"]
+            if mob:
+                # Where the iPad differs from the desktop on purpose (Ryan, 2026-12-04: autocorrect on, an
+                # empty node starting with a capital): exactly this, never the desktop's result as well.
+                ok = got_text == mob["text"] and got_sel == mob["caret"] and dom in (None, got_text)
+                evidence.update(want=mob["text"], desktop=f["expect"]["text"])
+            ok = ok and not evidence["substituted"] and evidence["replacement"] == bool(mob and mob.get("replacement"))
             if f["id"] == "type-burst":
                 lat = [r.get("ms") for r in records(n) if r.get("type") == "latency" and isinstance(r.get("ms"), (int, float))]
                 info_row("typing latency (keydown to paint, ms)", n=len(lat), p50=statistics.median(lat) if lat else None)
@@ -643,6 +650,7 @@ def caret_group():
     sim("up", "sleep:400")
     up = edit_of(dump()).get("focusId")
     step("caret", "↓ moves to the next row, ↑ comes back", nxt is not None and down == nxt and up == leaf, leaf=leaf, next=nxt, down=down, up=up)
+    caret_comes_back()
     # The mouse click on a static row's character k (§6.1).
     f = next_fixture("caret")
     r = stage_fixture(f)
@@ -670,6 +678,48 @@ def caret_group():
         e2 = edit_of(dump())
         taps = 2 if e2.get("focusId") == r["node"] else 0
     info_row("finger tap on a static row", focused_after_taps=taps, sel=edit_of(dump()).get("sel"), k=k)
+    escape_after_typing()
+
+
+def caret_comes_back():
+    """A bare ↓, then ↑, with nothing focused (App's window key, `restoreCaret`): the staged leaf's caret
+    put away with Escape comes back to that row at the offset it had, and a letter typed at once goes
+    in there. The letter is the point: it tells a live caret from a drawn one. Each arrow has a leaf of
+    its own, untyped in: an Escape right after typing can be the keyboard's (`escape_after_typing`)."""
+    text = "abc"
+    for arrow, key, letter in (("↓", "down", "Z"), ("↑", "up", "Y")):
+        leaf = staged_leaf()["node"]
+        sim("escape", "sleep:400")
+        away = edit_of(dump())
+        sim(key, "sleep:400")
+        back = edit_of(dump())
+        at = [len(text), len(text)]
+        sim(f"text:{letter}")
+        typed = edit_of(settle_text(text + letter))
+        step("caret", f"nothing focused, {arrow}: the caret Escape put away is back in its row at its old offset, and a typed letter lands there",
+             away.get("focusId") is None and away.get("active") == "body" and back.get("focusId") == leaf and back.get("active") == "editor" and back.get("sel") == at
+             and typed.get("focusId") == leaf and typed.get("text") == text + letter and typed.get("domText") == text + letter,
+             leaf=leaf, away=[away.get("focusId"), away.get("active")], back=[back.get("focusId"), back.get("active"), back.get("sel")], typed=typed.get("text"), sel=typed.get("sel"))
+
+
+def escape_after_typing():
+    """Informational: how many Escapes put the caret away right after typing. Autocorrect is on in a row
+    since 2026-12-04, and a run of 2026-12-23 saw the first Escape after a typed letter never reach the
+    page. Once with the word still open, once with a space after it; `escape-*.png` is the screen just
+    before the first Escape."""
+    for name, typed in (("word open", "Y"), ("a space after it", "Y ")):
+        staged_leaf()
+        sim(f"text:{typed}", "sleep:1200")
+        subprocess.run(["xcrun", "simctl", "io", udid, "screenshot", os.path.join(out, f"escape-{name.replace(' ', '-')}.png")], capture_output=True)
+        presses = []
+        for _ in range(3):
+            n = len(lines_now())
+            sim("escape", "sleep:500")
+            e = edit_of(dump())
+            presses.append({"reached": sum(1 for r in records(n) if r.get("type") == "keydown" and r.get("sig") == "Escape"), "focused": e.get("focusId") is not None, "text": e.get("text")})
+            if not presses[-1]["focused"]:
+                break
+        info_row(f"Escape after typing ({name})", presses=presses)
 
 
 def clipboard_group():
@@ -702,6 +752,25 @@ def staged_leaf():
     return ctx[-1]
 
 
+def clear_of_edges(first, leaf):
+    """The two staged rows' rects once both lie well inside the outline: ↓ or ↑ walks the caret on, which
+    scrolls them away from an edge. A sweep held within 44 px of one auto-scrolls (`EDGE_BAND`), and the
+    staged rows start at the bottom of the screen: the selection was live but its rows scrolled away."""
+    for _ in range(6):
+        d = dump()
+        at = {r["id"]: r for r in d["gest"]["rows"]}
+        a, z = at.get(first), at.get(leaf)
+        if not a or not z or not a.get("text"):
+            break
+        if z["row"]["y"] + z["row"]["h"] > d["h"] - 150:
+            sim(*["down"] * 10, "sleep:500")
+        elif a["row"]["y"] < 44 + 150:
+            sim(*["up"] * 10, "sleep:500")
+        else:
+            return a, z
+    raise Inconclusive("the two staged rows are not on screen, clear of its edges, to sweep")
+
+
 def nodes_paste():
     """Two rows (`first` and `abc`) selected by a mouse sweep, ⌘C, a fresh leaf `abc` focused, ⌘V: the
     two go in below it as NODES. Read back from the dump alone, which names a pasted row by its id and
@@ -709,10 +778,7 @@ def nodes_paste():
     calibrate()
     c = staged_leaf()
     first, leaf = c["prevSibling"], c["node"]
-    at = {r["id"]: r for r in dump()["gest"]["rows"]}
-    a, z = at.get(first), at.get(leaf)
-    if not a or not z or not a.get("text"):
-        raise Inconclusive("the two staged rows are not on screen to sweep")
+    a, z = clear_of_edges(first, leaf)
     aim(a["text"]["x"] + 12 + OFF[0], a["text"]["y"] + a["text"]["h"] / 2 + OFF[1], "the sweep's start")
     zx, zy = a["text"]["x"] + 60 + OFF[0], z["row"]["y"] + z["row"]["h"] / 2 + OFF[1]
     sim("mdown", "sleep:150", f"mmove:{zx},{zy}", "sleep:300")

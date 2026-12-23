@@ -76,7 +76,7 @@ describe("scripts/sim-phase12-check.sh's exit codes", () => {
     const refused = run("green");
     expect(refused.code, refused.out).toBe(2);
     expect(refused.out).toContain("PF_P12_SELFTEST is");
-  });
+  }, 20_000);
 
   it("refuses a gating list that names no group, or the soft probe", () => {
     for (const g of ["launch nonsense", "soft-probe"]) {

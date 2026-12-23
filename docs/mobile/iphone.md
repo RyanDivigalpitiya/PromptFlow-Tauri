@@ -42,11 +42,13 @@ What 13.1 leaves alone: the outline's indentation (the Mac's 22 points a level),
 
 ## Every Mac route on a touch-only iPhone
 
-Each key of Phase 3's parity matrix (`src/spike/matrix.ts`, 126 rows across the editing, selection, window, template-editor, menu and other layers) and each item of the Mac's menu bar (`build_menu` in `src-tauri/src/platform/desktop.rs`: PromptFlow, File, Edit, Window), and the route a finger has to it on the phone. Checked against both at C5 (design-p13 §4.1.8, D13.20); a row with no route says "none" and is in the list below it, not built. Phase 3's matrix stays the iPad's: a phone with a hardware keyboard is not a target.
+Each key of Phase 3's parity matrix (`src/spike/matrix.ts`, 130 rows across the editing, selection, window, template-editor, menu and other layers) and each item of the Mac's menu bar (`build_menu` in `src-tauri/src/platform/desktop.rs`: PromptFlow, File, Edit, Window), and the route a finger has to it on the phone. Checked against both at C5 (design-p13 §4.1.8, D13.20); a row with no route says "none" and is in the list below it, not built. Phase 3's matrix stays the iPad's: a phone with a hardware keyboard is not a target.
 
 | On the Mac | What it does | On the phone |
 |---|---|---|
 | ⌘[ / ⌘] (and ⌘⇧[ / ⌘⇧]) | Back / Forward | ‹ › in the TopBar; Back also by the swipe from the left edge (Phase 11) |
+| ⌘O | zoom into the row the caret is in | the keyboard bar's Zoom in; a tap on the row's bullet |
+| ⌘⇧O | zoom out one level, to the zoomed row's parent or Home | partly: ‹ steps back through the history and Home goes all the way out; no single level out (below the table) |
 | ⌘E / ⌘D; ⌘↑ / ⌘↓ in a row | collapse / expand a node | its chevron, always visible on touch (Phase 11) |
 | ⌘⇧E / ⌘⇧D | Collapse All / Expand All | none — decided, Q16 (per-node chevrons; drilling in) |
 | ⌘= / ⌘− (and the keypad's ⌘+) | text size | the pinch (Phase 11, D11.11) |
@@ -57,6 +59,7 @@ Each key of Phase 3's parity matrix (`src/spike/matrix.ts`, 126 rows across the 
 | ⌥Enter (any kind; a prompt's only new-node key) | a new node below, the text split at the caret | partly: the row's `+` (a new child) and Outdent; no split at the caret (in the list below) |
 | ⇧Enter (a bullet, a checkbox) | a line break in the text | the keyboard bar's New line (C5) |
 | ↑ / ↓ in a row | the previous / next row | a tap on that row |
+| ↑ / ↓ with nothing focused | the caret back where it last was | a tap on that row (there are no arrow keys to press) |
 | Tab / ⇧Tab, ⌥↑ / ⌥↓, ⌘Enter, ⌘1–⌘4 (⌘⇧1–⌘⇧4), ⌘B / ⌘I / ⌘U | indent, move, complete, kind, styles | the keyboard bar (Phase 12, D12.4); B / I / U also from the edit menu on a selection (12.4) |
 | ⇧' ' \` ⇧9 [ ⇧[ over a selection (a row or the template body) | wrap the selection in a pair, or unwrap one | none known: the soft keyboard types the character, and whether it wraps a selection as the Mac's key does is unmeasured on a phone (in the list below) |
 | Escape in a row | leave it (an empty one is pruned) | the keyboard bar's Dismiss |
@@ -80,7 +83,7 @@ Each key of Phase 3's parity matrix (`src/spike/matrix.ts`, 126 rows across the 
 | PromptFlow ▸ About, Services, Show All; Window ▸ Zoom (no keys) | the app's and the window's own | iOS's own |
 | ⌘⌃⇧7, ⌘⌃⇧8 (DEV builds only) | seed a large tree; measure idle frames | none: developer tools, not routes |
 
-**With no touch route on the phone, decided and not built** (Q16, read out at gate 5a): Collapse All, Expand All and Actual Text Size — the per-node chevrons, drilling in and the pinch cover the everyday need, and a View button would take from every phone's TopBar the room its drilled title needs; a prompt's ⌥Enter split at the caret; a block's kind change and a block's move from the selection bar; and a pair wrapped round a selection, whose soft-keyboard behaviour is unmeasured.
+**With no touch route on the phone, decided and not built** (Q16, read out at gate 5a): Collapse All, Expand All and Actual Text Size — the per-node chevrons, drilling in and the pinch cover the everyday need, and a View button would take from every phone's TopBar the room its drilled title needs; a prompt's ⌥Enter split at the caret; a block's kind change and a block's move from the selection bar; and a pair wrapped round a selection, whose soft-keyboard behaviour is unmeasured. ⌘⇧O's single level out is newer than that list (the key dates from 2026-12-18) and whether touch needs a control for it is not decided.
 
 ## Pairing on the iPhone (13.4)
 
