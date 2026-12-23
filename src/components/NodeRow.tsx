@@ -116,8 +116,9 @@ function TrailingCluster(p: {
   // under the finger — the editor blurred, the row lost focus, and the mouseup and click landed
   // on the row behind (measured on the iPad: every such tap did nothing). So on mobile these two
   // keep the caret with a prevented MOUSEDOWN, as ⋯ does everywhere: the click reaches the
-  // button, + moves the caret into its new row inside the tap (the soft keyboard stays up, as
-  // Enter's new row keeps it), and zoom takes a live edit's caret into the zoomed row (`drillInto`).
+  // button, + moves the caret into its new row in the store delta's own commit (`addRow`; the soft
+  // keyboard stays up, as Enter's new row keeps it), and zoom takes a live edit's caret into the
+  // zoomed row (`drillInto`).
   // The Mac's DOM is unchanged (no handler).
   const keepCaret = caps.rowActionsKeepCaret
     ? (e: React.MouseEvent) => e.preventDefault()

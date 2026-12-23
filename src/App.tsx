@@ -242,7 +242,7 @@ const SELECTION_KEEPING_PRESS = ".glyph-slot, .prompt-line-bullet";
  * iPadOS's phantom (−1, −1) press, which precedes the first finger tap after trackpad use
  * (it used to clear a trackpad-made selection too), and a press on the selection bar's own
  * buttons or on a control that keeps the selection (`[data-keeps-selection]`: the TopBar's
- * Undo / Redo — the Mac's ⌘Z keeps a selection too). The desktop runs neither line.
+ * Undo / Redo — the Mac's ⌘Z keeps a selection too — and an inert ‹ › ⌂). The desktop runs neither line.
  *
  * `Element`, not `HTMLElement`: half the glyph column is SVG (`<circle>`, `<path>`), and
  * an instanceof HTMLElement test would miss exactly the presses the exemption is for. */
@@ -282,8 +282,10 @@ export default function App() {
     });
   }, []);
 
-  // The caret given back when Settings, the template editor or a tracker label edit closes (Ryan,
-  // 2026-12-18), from the row that opening it took the caret from.
+  // The caret's keeper. On the Mac it gives the caret back when Settings, the template editor or a tracker
+  // label edit closes, to the row that opening it took the caret from (Ryan, 2026-12-18). On mobile it holds
+  // the hooks that move a live caret in the commit that takes its row away, and that focus a "+"'s new row.
+  // Never gate it.
   useEffect(() => installCaretKeeper(), []);
 
   // A structural change can move/remove selection members — re-resolve.

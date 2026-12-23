@@ -573,7 +573,7 @@ export async function performRowMenuAction(action: string, nodeId: string) {
     case "unpin":
       // What the LABEL said, never `toggleHighlight`'s flip of the mirror's state at the tap: a sync
       // or another window can change the pin while the menu is up (a row menu closes only on its
-      // node's deletion), and Pin must never unpin.
+      // node's deletion, or on mobile when its row, being edited, is hidden), and Pin must never unpin.
       if (rec.kind === "line") return;
       await api.setHighlighted(nodeId, action === "pin");
       break;
