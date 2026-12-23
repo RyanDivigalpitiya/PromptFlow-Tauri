@@ -34729,6 +34729,17 @@ const mobileCaret = await (async () => {
       await tapSel(pg, NAV("Back"), 150);
       L.q6 = { at: await caret38(pg), kept: await pg.evaluate(() => window.__OLD === document.activeElement), btns: await pg.evaluate(() => ["Back", "Forward", "Home"].map((t) => document.querySelector(`.topbar .bar-btn[title="${t}"]`)).map((b) => [b.disabled, b.getAttribute("aria-disabled")])) };
       checks.push([`38 Q6 (${name}): ‹ tapped with no history left keeps the same editor focused; ‹ › ⌂ are inert by aria-disabled, never the disabled attribute, whose press ends the edit`, at(L.q6.at, "cb21", was) && L.q6.kept && same(L.q6.btns, [[false, "true"], [false, "true"], [false, "true"]])]);
+      // …and a touch selection: nothing to go back to ends nothing, as the back swipe has it; ‹ that goes back ends it.
+      L.q6sel = [];
+      for (const setup of ["", 's.drillIn("cb")']) {
+        await wsDo38(pg, setup);
+        await pg.evaluate(async () => (await window.__PF_APP_IMPORT("/src/state/touchSelect.ts")).beginTouchSelection("cb1"));
+        await settle38(pg);
+        await tapSel(pg, NAV("Back"), 200);
+        L.q6sel.push(await pg.evaluate(async () => (await window.__PF_APP_IMPORT("/src/state/selection.ts")).useSelection.getState().resolved?.ids ?? null));
+      }
+      checks.push([`38 Q6 (${name}): an inert ‹ leaves a live touch selection as it is; a ‹ that goes back ends it`, same(L.q6sel, [["cb1"], null])]);
+      await wsDo38(pg, "s.restoreDrill(null)");
       // …and with nothing being edited: a zoom only zooms, a move only moves.
       await dismiss38(pg);
       await track(pg);

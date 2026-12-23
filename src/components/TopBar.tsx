@@ -302,10 +302,11 @@ export function TopBar() {
   // Mobile: ‹ › ⌂ are built as Undo and Redo are — the press prevented while a row is being edited, so the
   // edit is still live at the click and `navigate` keeps its caret, and `aria-disabled` rather than
   // `disabled`, whose press would end the edit. With no live edit the press blurs, as it always has: it
-  // ends a tracker label's edit. The desktop's three are as they were.
+  // ends a tracker label's edit. An inert one ends no touch selection either (a `disabled` button's press
+  // never reached the page). The desktop's three are as they were.
   const navProps = (live: boolean) =>
     caps.rowActionsKeepCaret
-      ? { onMouseDown: (e: React.MouseEvent) => void (editLive() && e.preventDefault()), "aria-disabled": live ? undefined : ("true" as const) }
+      ? { onMouseDown: (e: React.MouseEvent) => void (editLive() && e.preventDefault()), "aria-disabled": live ? undefined : ("true" as const), "data-keeps-selection": live ? undefined : "" }
       : { disabled: !live };
   const backBtn = (
     <button
