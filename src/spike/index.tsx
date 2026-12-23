@@ -1316,7 +1316,7 @@ async function p4Key(cmd: string) {
   }
   let prevented: boolean | null = null;
   if (cmd === "p4-drill") {
-    // The glyph's drill, as a tap on a bullet's glyph runs it (it clears focus first).
+    // The glyph's drill, as a tap on a bullet's glyph runs it (a live edit keeps its caret, in the zoomed row).
     if (ws.focusId) drillInto(ws.focusId);
   } else {
     prevented = dispatchKey(P4_KEYS[cmd], "synthetic");

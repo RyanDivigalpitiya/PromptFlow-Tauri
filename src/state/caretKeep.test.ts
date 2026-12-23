@@ -308,6 +308,49 @@ describe("mobile: the caret moves in the same step as the change that takes its 
   });
 });
 
+describe("mobile: a zoom, Back, Forward, Home and the swipe's `navigate`", () => {
+  it("while editing: the zoomed row takes the caret (its own offset when it was in it), and Back, Forward and ⌘⇧O leave it in a row the view draws", async () => {
+    const w = await open(IPAD);
+    w.edit("a");
+    w.ctl.drillInto("b");
+    expect([w.ws().drill, ...w.at()]).toEqual(["b", "b", END]);
+    w.draw();
+    w.edit("b21");
+    w.ctl.noteCaret("b21", 2);
+    w.ctl.drillInto("b21");
+    expect([w.ws().drill, ...w.at()], "⌘O: where it is").toEqual(["b21", "b21", { type: "at", offset: 2 }]);
+    w.draw();
+    w.ws().setCollapsed("b2", true);
+    w.ctl.zoomOut();
+    expect([w.ws().drill, ...w.at()], "⌘⇧O to its parent: still drawn there").toEqual(["b2", "b21", { type: "at", offset: 2 }]);
+    w.draw();
+    w.ctl.zoomOut();
+    expect([w.ws().drill, ...w.at()], "…and where the level hides it, the row zoomed out of").toEqual(["b", "b2", END]);
+    w.draw();
+    w.ctl.navigate(() => w.ws().goBack());
+    expect([w.ws().drill, ...w.at()]).toEqual(["b2", "b2", END]);
+    w.draw();
+    w.ctl.navigate(() => w.ws().goForward());
+    w.draw();
+    w.ctl.navigate(() => w.ws().goHome());
+    expect([w.ws().drill, w.ws().focusId]).toEqual([null, "b2"]);
+  });
+
+  it("with nothing being edited: the outline moves, and nothing is focused — wherever the caret last was", async () => {
+    const w = await open(IPAD);
+    w.edit("b1");
+    w.ws().clearFocus();
+    w.ctl.drillInto("b");
+    expect([w.ws().drill, w.ws().focusId]).toEqual(["b", null]);
+    w.draw();
+    for (const [move, drill] of [[() => w.ws().goBack(), null], [() => w.ws().goForward(), "b"], [() => w.ws().goHome(), null]] as const) {
+      w.ctl.navigate(move);
+      expect([w.ws().drill, w.ws().focusId]).toEqual([drill, null]);
+      w.draw();
+    }
+  });
+});
+
 describe("mobile: a focus never stays on a row nobody draws, and none is made", () => {
   it("a row hidden by something no hook hears: the edit ends (its editor is gone)", async () => {
     const w = await open(IPAD);
@@ -362,6 +405,7 @@ describe("mobile: a focus never stays on a row nobody draws, and none is made", 
     document.body.appendChild(ed);
     ed.focus();
     w.edit(id);
+    w.kb.useKeyboard.setState({ ...w.kb.KEYBOARD_REST });
     const uninstall = w.kb.installKeyboard(true, false);
     const pay = (o: object) => keyboard({ phase: "show", overlap: 400, height: 400, duration: 250, curve: 7, docked: true, local: true, hardware: false, since: 2000, ...o });
     pay({ seq: 1 });
@@ -377,6 +421,19 @@ describe("mobile: a focus never stays on a row nobody draws, and none is made", 
     expect(w.ctl.editLive(), "the finger that disarms the end does not make the edit live again").toBe(false);
     w.ctl.toggleCollapse("b");
     expect(w.ws().focusId).toBeNull();
+    k.uninstall();
+  });
+
+  it("…a zoom or Back then ends the edit too, though the row is still in view", async () => {
+    const w = await open(IPAD);
+    let k = hideKey(w, "b21");
+    w.ctl.drillInto("b");
+    expect([w.ws().drill, w.ws().focusId]).toEqual(["b", null]);
+    k.uninstall();
+    w.draw();
+    k = hideKey(w, "b21");
+    w.ctl.navigate(() => w.ws().goBack());
+    expect([w.ws().drill, w.ws().focusId]).toEqual([null, null]);
     k.uninstall();
   });
 
@@ -417,6 +474,16 @@ describe("the Mac, unchanged: it waits, and it makes a caret where there was non
     expect(w.ws().focusId).toBe("a");
     await done;
     expect(w.at()).toEqual(["b", START]);
+  });
+
+  it("a zoom and Back put a caret where there was none", async () => {
+    const w = await open(MAC);
+    w.ctl.drillInto("b");
+    expect(w.at()).toEqual(["b", END]);
+    w.draw();
+    w.ws().clearFocus();
+    w.ctl.navigate(() => w.ws().goBack());
+    expect(w.ws().focusId).toBe("b");
   });
 
   it("an abandoned EMPTY row gives the caret to the row above, and a closed sheet gives it back", async () => {

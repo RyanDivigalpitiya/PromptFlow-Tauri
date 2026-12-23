@@ -8,7 +8,7 @@ import { keepCaretOnBarPress, useChromeLeft, useWindowWidth } from "../lib/windo
 import { usePopoverPhase } from "./popover/PopoverTail";
 import { SyncPopover } from "./SyncPopover";
 import { askOpen } from "../state/ask";
-import { dbg, navigate, setHideCompleted } from "../state/controller";
+import { dbg, editLive, navigate, setHideCompleted } from "../state/controller";
 import { keyboardClick, openTemplatesMenu, useMenuOpenFrom } from "../state/menus";
 import { mirror, nodeVersion, subscribeNode, subscribeUndo, undoVersionNow } from "../state/mirror";
 import { useSettings } from "../state/settings";
@@ -299,10 +299,18 @@ export function TopBar() {
   // A compact iPad window docks the pane as a strip on top: the sidebar icon, turned to it.
   const dockTurn = caps.dockByWidth && focusLayout === "top" ? " tb-ico-top" : "";
 
+  // Mobile: ‹ › ⌂ are built as Undo and Redo are — the press prevented while a row is being edited, so the
+  // edit is still live at the click and `navigate` keeps its caret, and `aria-disabled` rather than
+  // `disabled`, whose press would end the edit. With no live edit the press blurs, as it always has: it
+  // ends a tracker label's edit. The desktop's three are as they were.
+  const navProps = (live: boolean) =>
+    caps.rowActionsKeepCaret
+      ? { onMouseDown: (e: React.MouseEvent) => void (editLive() && e.preventDefault()), "aria-disabled": live ? undefined : ("true" as const) }
+      : { disabled: !live };
   const backBtn = (
     <button
       className="bar-btn"
-      disabled={!canBack}
+      {...navProps(canBack)}
       onClick={() => navigate(() => s().goBack())}
       title="Back"
     >
@@ -312,7 +320,7 @@ export function TopBar() {
   const forwardBtn = (
     <button
       className="bar-btn"
-      disabled={!canForward}
+      {...navProps(canForward)}
       onClick={() => navigate(() => s().goForward())}
       title="Forward"
     >
@@ -322,7 +330,7 @@ export function TopBar() {
   const homeBtn = (
     <button
       className="bar-btn home"
-      disabled={!drill}
+      {...navProps(drill !== null)}
       onClick={() => navigate(() => s().goHome())}
       title="Home"
       aria-label="Home"

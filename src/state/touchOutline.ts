@@ -2,7 +2,7 @@ import type React from "react";
 import { caps, idiom, stampedBy } from "../lib/platform";
 import { followTouch, followVelocity, watchTouchPress, type TouchRecognizer } from "../lib/touchPress";
 import { endAnimNow, isAnimating } from "./collapseAnim";
-import { dbg, visibleRows } from "./controller";
+import { dbg, navigate, visibleRows } from "./controller";
 import { armGlyphHeld } from "./dragGesture";
 import { openRowMenu } from "./menus";
 import { mirror } from "./mirror";
@@ -17,9 +17,9 @@ import { useWindowState } from "./windowState";
  *   - a long-press on a row (anywhere but its glyph or an editable) opens the row's menu — the
  *     SPARC Design System's Row Actions Menu, opened at the press point (`menu`, 11.1);
  *   - an early rightward move from the outline's leading EDGE_ZONE_PX is a back swipe (`swipe`,
- *     11.5): it follows its touch events and, at its end, goes back one level — `goBack()`, as ‹
- *     and ⌘[ do, instantly — if it went far or fast enough. At depth 0 the swipe and the lift share
- *     the glyph's cell, separated by motion (a swipe moves early, a lift holds still).
+ *     11.5): it follows its touch events and, at its end, goes back one level — through `navigate`,
+ *     as ‹ and ⌘[ do, instantly — if it went far or fast enough. At depth 0 the swipe and the lift
+ *     share the glyph's cell, separated by motion (a swipe moves early, a lift holds still).
  * Ownership is fixed here for Phase 12 too (D11.8): inside the LIVE editor (and on Phase 12's
  * bars) the system keeps its long-press; Phase 12 inserts its rows into the table above Phase 11's,
  * the editable row staying first. Phase 12.3's row: while a TOUCH selection is live
@@ -220,10 +220,11 @@ function menuRecognizer(p: Press): TouchRecognizer {
  * pointercancel (iOS's pan winning the race anyway) does not end it: the touch's own events carry
  * it to its end (`followTouch`, D11.12). At the end it goes back one level if `swipeCommits` says
  * so — `endAnimNow()` first when an animation runs (a drill swap under a running glide is not
- * something either route should do), then the same `goBack()` as ‹ and ⌘[, which keeps the focus
- * and does nothing with an empty back; a live touch selection (12.3) ends first, as ‹ ends it,
- * unless the back is empty. No visual until the end (the drill swap is instant, as on the Mac); a
- * touchcancel, a second finger, a pinch, the slot or Escape cancel it, doing nothing. */
+ * something either route should do), then the same `navigate` as ‹ and ⌘[, which keeps a live edit's
+ * caret in a row the level draws and does nothing with an empty back; a live touch selection (12.3)
+ * ends first, as ‹ ends it, unless the back is empty. No visual until the end (the drill swap is
+ * instant, as on the Mac); a touchcancel, a second finger, a pinch, the slot or Escape cancel it, doing
+ * nothing. */
 function swipeRecognizer(p: Press): TouchRecognizer {
   return {
     name: "swipe",
@@ -241,7 +242,7 @@ function swipeRecognizer(p: Press): TouchRecognizer {
           // to the swipe does nothing, so it ends nothing either.
           if (ws.back.length > 0 && useTouchSelect.getState().live) endTouchSelection();
           if (isAnimating()) endAnimNow();
-          ws.goBack();
+          navigate(() => ws.goBack());
         },
         cancel() {},
       });

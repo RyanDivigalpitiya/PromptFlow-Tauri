@@ -694,12 +694,13 @@ export async function moveFocused(nodeId: string, offset: -1 | 1) {
 
 /** Zoom into a node — its zoom button, its bullet, ⋯ ▸ Zoom In, ⌘O — and put the caret in it
  * (Ryan, 2026-12-18): where it is (or was last) in that row, else at its end; `caret` names it
- * outright. Mobile keeps its old end, no caret (`caps.caretMakes`). */
+ * outright. On mobile only an edit under way moves so, its keyboard up throughout: a zoom while reading
+ * only zooms (`caps.caretMakes`). */
 export function drillInto(nodeId: string, caret?: CaretIntent) {
   const node = mirror.get(nodeId);
   if (!node || node.kind === "line") return; // a divider is not drillable
   const s = ws();
-  if (!caps.caretMakes) {
+  if (!caps.caretMakes && !editLive()) {
     s.clearFocus();
     s.drillIn(nodeId);
     return;
@@ -721,18 +722,27 @@ export function zoomOut() {
   navigate(() => s.drillIn(parent));
 }
 
-/** A move between zoom levels — Back, Forward, Home, ⌘⇧O — that leaves the caret somewhere (Ryan,
+/** A move between zoom levels — Back, Forward, Home, ⌘⇧O, a finger's back swipe — that leaves the caret somewhere (Ryan,
  * 2026-12-18: "back/forward should put the cursor somewhere"): in the row it is in, or was last in,
  * when that row is still in view; else in the level it came OUT of — the old zoomed row, or its
  * nearest row in view (Back to the parent lands on the row you were zoomed into); else at the new
  * level's zoomed row (Forward, or Back into a zoom); else the first row. Resolved against the new
- * view's rows before they render (`previewRows`), so the focus effect brings the row on screen. */
+ * view's rows before they render (`previewRows`), so the focus effect brings the row on screen.
+ *
+ * On mobile only when a row was being edited BEFORE the move (`editLive`; ‹ › ⌂ prevent their press for
+ * it): with nothing edited, or a keyboard he has just put away, no caret is made and none is left behind on
+ * a row the new view hides — which used to raise the keyboard by itself when a later Forward showed it. */
 export function navigate(move: () => void) {
   const from = ws().drill;
+  const editing = editLive();
   move();
   const s = ws();
   // A live node selection is where the user is; it keeps the keys, and no caret joins it.
-  if (s.drill === from || !caps.caretMakes || useSelection.getState().isActive()) return;
+  if (s.drill === from || useSelection.getState().isActive()) return;
+  if (!editing && !caps.caretMakes) {
+    s.clearFocus();
+    return;
+  }
   const next = previewRows({});
   const drawn = drawnIds(next);
   const here = s.focusId ?? lastCaret?.id ?? null;

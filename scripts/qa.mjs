@@ -12015,7 +12015,7 @@ const touch = await (async () => {
     const bar = document.querySelector(".topbar").getBoundingClientRect();
     const back = document.querySelector('.topbar .bar-btn[title="Back"]');
     const bb = back.getBoundingClientRect();
-    return { paneTop: pane.top, barBottom: bar.bottom, backX: bb.left + bb.width / 2, backLive: !back.disabled };
+    return { paneTop: pane.top, barBottom: bar.bottom, backX: bb.left + bb.width / 2, backLive: back.getAttribute("aria-disabled") !== "true" };
   });
   const t49c = await iosTapTarget(pq, t49cGeo.backX, t49cGeo.paneTop + 3);
   const t49cIn = await pq.evaluate(({ x, y }) => !!document.elementFromPoint(x, y)?.closest(".focus-pane"), { x: t49cGeo.backX, y: t49cGeo.paneTop + 3 });
@@ -34555,6 +34555,26 @@ const mobileCaret = await (async () => {
     await pg.evaluate(({ id, caret }) => window.__W.getState().focusNode(id, "main", caret), { id, caret });
     await settle38(pg);
   };
+  const downs = (ev) => ev.filter((e) => e.k === "down").map((e) => e.prevented);
+  const wsDo38 = async (pg, fn) => {
+    await pg.evaluate((fn) => new Function("s", fn)(window.__W.getState()), fn);
+    await settle38(pg, 200);
+  };
+  const NAV = (title) => `.topbar .bar-btn[title="${title}"]`;
+  /** Put the caret away as a finger does, the keyboard's Dismiss: a blur. */
+  const dismiss38 = async (pg) => {
+    await pg.evaluate(() => document.activeElement.blur());
+    await settle38(pg);
+  };
+  /** A back swipe: from 8 px inside the outline's left edge, 120 px to the right in 150 ms. */
+  const swipe38 = async (pg) => {
+    const [x, y] = await pg.evaluate(() => {
+      const r = document.querySelector(".outline-scroll").getBoundingClientRect();
+      return [r.left + 8, r.top + r.height * 0.6];
+    });
+    await finger38(pg, Array.from({ length: 7 }, (_, i) => [i * 25, x + i * 20, y]));
+    await settle38(pg, 200);
+  };
   let kbSeq = 0;
   /** The soft keyboard, as native code says it: up; or its own hide key (UIKit's pair of hides, alone, no hardware keyboard). */
   const kb38 = async (pg, up) => {
@@ -34624,16 +34644,16 @@ const mobileCaret = await (async () => {
       await track(pg);
       await tapSel(pg, `${row38("cb")} button.chevron`, 500);
       L.q2 = { at: await caret38(pg), ev: await events(pg) };
-      checks.push([`38 Q2 (${name}): a finger on the chevron of a row the caret is under: its press prevented, and the caret in that row, at its end, in the commit of the collapse`, at(L.q2.at, "cb", 5) && sameStep(L.q2.ev, "cb") && same(L.q2.ev.filter((e) => e.k === "down").map((e) => e.prevented), [true])]);
+      checks.push([`38 Q2 (${name}): a finger on the chevron of a row the caret is under: its press prevented, and the caret in that row, at its end, in the commit of the collapse`, at(L.q2.at, "cb", 5) && sameStep(L.q2.ev, "cb") && same(downs(L.q2.ev), [true])]);
       await track(pg);
       await tapSel(pg, `${row38("cb")} button.chevron`, 500);
       L.q2own = { at: await caret38(pg), ev: await events(pg), kept: await pg.evaluate(() => window.__OLD === document.activeElement) };
-      checks.push([`38 Q2 (${name}): …the chevron of the caret's OWN row leaves the same editor focused, its press prevented`, at(L.q2own.at, "cb", 5) && L.q2own.kept && !L.q2own.ev.some((e) => e.k === "out" || e.k === "gone") && same(L.q2own.ev.filter((e) => e.k === "down").map((e) => e.prevented), [true])]);
+      checks.push([`38 Q2 (${name}): …the chevron of the caret's OWN row leaves the same editor focused, its press prevented`, at(L.q2own.at, "cb", 5) && L.q2own.kept && !L.q2own.ev.some((e) => e.k === "out" || e.k === "gone") && same(downs(L.q2own.ev), [true])]);
       await tapRow(pg, "ca");
       await track(pg);
       await tapSel(pg, `${row38("cb")} button.chevron`, 500);
       L.q2away = { at: await caret38(pg), ev: await events(pg) };
-      checks.push([`38 Q2 (${name}): …the chevron of a row it is NOT under still puts the caret away, its press not prevented`, nowhere(L.q2away.at) && same(L.q2away.ev.filter((e) => e.k === "down").map((e) => e.prevented), [false])]);
+      checks.push([`38 Q2 (${name}): …the chevron of a row it is NOT under still puts the caret away, its press not prevented`, nowhere(L.q2away.at) && same(downs(L.q2away.ev), [false])]);
       await pg.close();
 
       // Q3 — a finger ticks the task being edited under Hide Completed.
@@ -34676,6 +34696,61 @@ const mobileCaret = await (async () => {
       await settle38(pg, 300);
       L.q4miss = { at: await caret38(pg), ev: await events(pg), gone: await pg.evaluate(() => window.__M.get("cb1") === undefined) };
       checks.push([`38 Q4 (${name}): …a delete whose delta this window MISSED (it reads the store whole): the row above, in the same commit`, L.q4miss.gone && at(L.q4miss.at, "cb", 5) && sameStep(L.q4miss.ev, "cb")]);
+      await pg.close();
+
+      // Q5 — a bullet and ‹ › ⌂ under a finger, while editing. The view changes under the caret at every step: the
+      // field is never without the focus.
+      pg = await open38(idiom);
+      await tapRow(pg, "ca");
+      await track(pg);
+      await tapSel(pg, `${row38("cb")} .glyph-slot`, 250);
+      L.q5in = { at: await caret38(pg), ev: await events(pg) };
+      await tapRow(pg, "cb21");
+      const was = (await caret38(pg)).start;
+      L.q5 = {};
+      for (const [title, drill] of [["Back", null], ["Forward", "cb"], ["Home", null]]) {
+        await track(pg);
+        await tapSel(pg, NAV(title), 250);
+        L.q5[title] = { at: await caret38(pg), drill, ev: await events(pg) };
+      }
+      checks.push([`38 Q5 (${name}): while editing, a finger on another row's bullet zooms in with the caret in that row, at its end, in the same commit`, L.q5in.at.drill === "cb" && at(L.q5in.at, "cb", 5) && sameStep(L.q5in.ev, "cb") && same(downs(L.q5in.ev), [true])]);
+      checks.push([`38 Q5 (${name}): …and ‹, › and ⌂ keep it in its row at its offset, their press prevented, no moment with nothing focused`, Object.values(L.q5).every((q) => q.at.drill === q.drill && at(q.at, "cb21", was) && same(downs(q.ev), [true]) && !q.ev.some((e) => (e.k === "gone" && e.active === null) || (e.k === "out" && e.to === null)))]);
+      // Q6 — ‹ with nothing left behind it: inert by `aria-disabled`, and the press does not end the edit.
+      await wsDo38(pg, "s.restoreDrill(null)");
+      await track(pg);
+      await tapSel(pg, NAV("Back"), 150);
+      L.q6 = { at: await caret38(pg), kept: await pg.evaluate(() => window.__OLD === document.activeElement), btns: await pg.evaluate(() => ["Back", "Forward", "Home"].map((t) => document.querySelector(`.topbar .bar-btn[title="${t}"]`)).map((b) => [b.disabled, b.getAttribute("aria-disabled")])) };
+      checks.push([`38 Q6 (${name}): ‹ tapped with no history left keeps the same editor focused; ‹ › ⌂ are inert by aria-disabled, never the disabled attribute, whose press ends the edit`, at(L.q6.at, "cb21", was) && L.q6.kept && same(L.q6.btns, [[false, "true"], [false, "true"], [false, "true"]])]);
+      // …and with nothing being edited: a zoom only zooms, a move only moves.
+      await dismiss38(pg);
+      await track(pg);
+      await tapSel(pg, `${row38("cb")} .glyph-slot`, 250);
+      L.q5none = [await caret38(pg)];
+      for (const title of ["Back", "Forward", "Home"]) {
+        await track(pg);
+        await tapSel(pg, NAV(title), 250);
+        L.q5none.push({ ...(await caret38(pg)), downs: downs(await events(pg)) });
+      }
+      checks.push([`38 Q5 (${name}): with nothing being edited, the same bullet, ‹, › and ⌂ move the outline and focus nothing; ‹ › ⌂'s press is not prevented (it still ends a tracker label's edit)`, same(L.q5none.map((c) => c.drill), ["cb", null, "cb", null]) && L.q5none.every(nowhere) && L.q5none.slice(1).every((c) => same(c.downs, [false]))]);
+      await pg.close();
+
+      // Q7 — the back swipe over an edited row the level hides (its parent is collapsed there), then ›: the row zoomed
+      // out of has the caret, so no hidden row is left focused for › to bring the keyboard up on.
+      pg = await open38(idiom, { collapsed: ["cg", "cb2"] });
+      await wsDo38(pg, 's.drillIn("cb"); s.drillIn("cb2")');
+      await tapRow(pg, "cb21");
+      await track(pg);
+      await swipe38(pg);
+      L.q7 = { at: await caret38(pg), ev: await events(pg) };
+      await tapSel(pg, NAV("Forward"), 250);
+      L.q7fwd = await caret38(pg);
+      checks.push([`38 Q7 (${name}): a back swipe that hides the edited row: the caret in the row zoomed out of, at its end, in the same commit; › then keeps it there`, L.q7.at.drill === "cb" && at(L.q7.at, "cb2", 9) && sameStep(L.q7.ev, "cb2") && L.q7fwd.drill === "cb2" && at(L.q7fwd, "cb2", 9)]);
+      await dismiss38(pg);
+      await swipe38(pg);
+      L.q7none = [await caret38(pg)];
+      await tapSel(pg, NAV("Forward"), 250);
+      L.q7none.push(await caret38(pg));
+      checks.push([`38 Q7 (${name}): …and with nothing being edited, the swipe and › focus nothing`, same(L.q7none.map((c) => c.drill), ["cb", "cb2"]) && L.q7none.every(nowhere)]);
       await pg.close();
 
       // Q9 — an abandoned EMPTY row: on the iPhone the pane's button, whose drawer any focus would close again; on
@@ -34735,7 +34810,19 @@ const mobileCaret = await (async () => {
       await track(pg);
       await tapSel(pg, `${row38("cb")} button.chevron`, 900);
       L.q14c = { at: await caret38(pg), ev: await events(pg) };
-      checks.push([`38 Q14 (${name}): the keyboard's own hide key, and 200 ms later a finger on the chevron over the caret: the edit ends (nothing focused, its press not prevented), no caret with no keyboard`, nowhere(L.q14c.at) && same(L.q14c.ev.filter((e) => e.k === "down").map((e) => e.prevented), [false])]);
+      // …on ‹ (the row still in view after it), and on another row's bullet.
+      await wsDo38(pg, 's.expandAll(); s.drillIn("cb")');
+      L.q14 = {};
+      for (const [k, sel] of [["back", NAV("Back")], ["bullet", `${row38("cb")} .glyph-slot`]]) {
+        await tapRow(pg, "cb21");
+        await kb38(pg, true);
+        await kb38(pg, false);
+        await pg.waitForTimeout(200);
+        await tapSel(pg, sel, 900);
+        L.q14[k] = await caret38(pg);
+      }
+      checks.push([`38 Q14 (${name}): …the same on ‹, whose level still shows the row, and on another row's bullet: the outline moves and the edit ends`, L.q14.back.drill === null && L.q14.bullet.drill === "cb" && nowhere(L.q14.back) && nowhere(L.q14.bullet)]);
+      checks.push([`38 Q14 (${name}): the keyboard's own hide key, and 200 ms later a finger on the chevron over the caret: the edit ends (nothing focused, its press not prevented), no caret with no keyboard`, nowhere(L.q14c.at) && same(downs(L.q14c.ev), [false])]);
       await pg.close();
 
       // Q15 — nodes pasted over an EMPTY row under a blank one.
@@ -34754,6 +34841,14 @@ const mobileCaret = await (async () => {
       checks.push([`38 Q15 (${name}): copied nodes pasted over an EMPTY row under a blank one: the caret in the pasted row, and the blank row still there (no delete_node)`, L.q15.pasted === 1 && at(L.q15.at, "cpasted", 5) && L.q15.blank && same(L.q15.deleted, [])]);
       await pg.close();
     }
+    // Q6 — the desktop's ‹ › ⌂ are as they were: `disabled`, no handler on their press (section 35's F4 presses one).
+    const mac = await b.newPage({ viewport: { width: 1100, height: 760 }, deviceScaleFactor: 1, colorScheme: "dark" });
+    pages.push(mac);
+    await mac.addInitScript(tauriStub, { rev: 1, nodes: NODES38, canUndo: false, canRedo: false });
+    await mac.goto(URL_, { waitUntil: "domcontentloaded" });
+    await mac.waitForSelector(".node-row", { timeout: 15000 });
+    log.mac = await mac.evaluate(() => ["Back", "Forward", "Home"].map((t) => document.querySelector(`.topbar .bar-btn[title="${t}"]`)).map((b) => [b.disabled, b.getAttribute("aria-disabled")]));
+    checks.push(["38 Q6 (desktop): ‹ › ⌂ with nowhere to go keep the disabled attribute and say no aria-disabled", same(log.mac, [[true, null], [true, null], [true, null]])]);
     ranToEnd = true;
   } catch (err) {
     log.aborted = String(err?.stack ?? err).slice(0, 600);

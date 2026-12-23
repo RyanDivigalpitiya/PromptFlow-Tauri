@@ -542,8 +542,9 @@ body {
   padding-left: 0.92em;
 }
 
-/* Undo and Redo with nothing to do: `aria-disabled`, never `disabled`, whose press would blur the row
-   being edited (12.5, TopBar.tsx `UndoRedo`). They look and stay as every inert button of the pill. */
+/* Undo and Redo with nothing to do, and on mobile ‹ › ⌂ too: `aria-disabled`, never `disabled`, whose
+   press would blur the row being edited (12.5, TopBar.tsx `UndoRedo`, `navProps`). They look and stay as
+   every inert button of the pill. */
 .topbar .tb-pill .bar-btn[aria-disabled="true"],
 .topbar .tb-pill .bar-btn[aria-disabled="true"]:hover:not(:disabled) {
   color: rgba(255, 255, 255, 0.2);

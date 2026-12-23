@@ -4,7 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 // The pure rules only: the recognizers' collaborators (the menus, the controller, the store
 // mirror, the glyph's machine) reach Tauri at import, so they are stubbed.
 vi.mock("./menus", () => ({ openRowMenu: vi.fn() }));
-vi.mock("./controller", () => ({ dbg: vi.fn(), visibleRows: () => [] }));
+vi.mock("./controller", () => ({ dbg: vi.fn(), navigate: vi.fn(), visibleRows: () => [] }));
 vi.mock("./dragGesture", () => ({ armGlyphHeld: vi.fn() }));
 vi.mock("./mirror", () => ({ mirror: { get: () => undefined } }));
 vi.mock("./collapseAnim", () => ({ endAnimNow: vi.fn(), isAnimating: () => false }));
