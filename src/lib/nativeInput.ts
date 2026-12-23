@@ -16,7 +16,8 @@
  * (principle 4: the clipboard, ⌘B/I/U, Enter, Tab, the arrows, the deletes — cargo pins
  * `native_keys::NEVER_BRIDGED`). The page itself synthesizes a key in exactly the cases
  * `PAGE_SYNTHESIZED` (from a KEYLESS input event) and `TOOLBAR_KEYS` (a keyboard-toolbar button,
- * Phase 12.1) list, and no others.
+ * Phase 12.1) list, and in one more: a key that iOS hands over with an accent left open in another
+ * field, given back as itself (lib/cutComposition.ts).
  *
  * The desktop never calls any of this: App installs it behind `caps.nativeKeyBridge`. */
 

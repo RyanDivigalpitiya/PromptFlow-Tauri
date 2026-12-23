@@ -34522,6 +34522,7 @@ const mobileCaret = await (async () => {
       window.__SEL = (await window.__PF_APP_IMPORT("/src/lib/caret.ts")).selectionOffsets;
     });
     await pg.evaluate(ANSWERS38);
+    await pg.evaluate(`window.__TYPE38 = ${type38}`);
     await settle38(pg, 250);
     return pg;
   };
@@ -34603,18 +34604,44 @@ const mobileCaret = await (async () => {
     });
     await settle38(pg);
   };
-  /** A hardware key as iOS hands it over; one nobody prevents types what it says. Answers whether it was prevented. */
+  /** What UIKit types, as the page first hears of it: WebKit's own `textInput`, which types it unless it is prevented. */
+  const type38 = (data) => {
+    const e = document.createEvent("TextEvent");
+    e.initTextEvent("textInput", true, true, window, data);
+    document.activeElement.dispatchEvent(e);
+  };
+  /** A hardware key as iOS hands it over; one nobody prevents types what it says, an empty row's first with a capital. Answers whether it was prevented. */
   const key38 = async (pg, key, code, mods = {}) => {
     const prevented = await pg.evaluate(
       ({ key, code, mods }) => {
-        const taken = !document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, cancelable: true, key, code, ...mods }));
-        if (!taken && !mods.metaKey && !/^[A-Z][A-Za-z]/.test(key)) document.execCommand("insertText", false, key);
+        const at = document.activeElement;
+        const taken = !at.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, cancelable: true, key, code, ...mods }));
+        const cap = at.getAttribute("autocapitalize") === "sentences" && at.textContent === "";
+        if (!taken && !mods.metaKey && !/^[A-Z][A-Za-z]/.test(key)) window.__TYPE38(cap ? key.toUpperCase() : key);
         return taken;
       },
       { key, code, mods },
     );
     await settle38(pg);
     return prevented;
+  };
+  /** The key after an accent in its OWN row (measured): its keydown says composing and stops nothing, UIKit takes the accent and the
+   * letter before it away, types them as one with the key's control character (`textInput`), and the composition ends. */
+  const over38 = async (pg, key, code, data) => {
+    await pg.evaluate(
+      ({ key, code, data }) => {
+        const ed = document.activeElement;
+        getSelection().selectAllChildren(ed);
+        getSelection().collapseToEnd();
+        ed.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, cancelable: true, key, code, isComposing: true }));
+        document.execCommand("delete");
+        document.execCommand("delete");
+        window.__TYPE38(data);
+        ed.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true, data }));
+      },
+      { key, code, data },
+    );
+    await settle38(pg, 200);
   };
   const wsDo38 = async (pg, fn) => {
     await pg.evaluate((fn) => new Function("s", fn)(window.__W.getState()), fn);
@@ -34986,7 +35013,7 @@ const mobileCaret = await (async () => {
 
       // Q17 — an accent left open (⌥E), then another row: iOS closes the old composition a moment later and must not take
       // the new row's caret with it, and the next key comes as the accent AND its letter, of which the letter is typed.
-      pg = await open38(idiom, { nodes: [...NODES38.filter((n) => n.id !== "cd"), node("cd", null, 3072, "Delta", "bulletPoint", { note: "memo" })] });
+      pg = await open38(idiom, { nodes: [...NODES38.filter((n) => n.id !== "cd"), node("cd", null, 3072, "Delta", "bulletPoint", { note: "memo" }), node("ci", null, 6144, "India", "bulletPoint", { note: "list" })] });
       await edit38(pg, "ca");
       await compose38(pg, "´");
       await mark38(pg, 1);
@@ -34994,25 +35021,73 @@ const mobileCaret = await (async () => {
       const left = await pg.evaluate(() => window.__MARKED.data);
       await confirm38(pg);
       L.q17 = { left, at: await caret38(pg), shift: await key38(pg, "Shift", "ShiftLeft"), key: await key38(pg, "´x", "KeyX"), then: await key38(pg, "y", "KeyY"), sent: await texts38(pg) };
-      checks.push([`38 Q17 (${name}): a "+" with an accent still open: no text is left in the old editor for iOS to select, the caret stays in the new row when it closes the old composition, and the next key, which carries the accent, types its letter alone (the key after it is its own)`, L.q17.left === "" && at(L.q17.at, "cnew1", 0) && !L.q17.shift && L.q17.key && !L.q17.then && same(L.q17.sent, [["ca", "Alpha´"], ["cnew1", "X"], ["cnew1", "Xy"]])]);
-      // …a finger on another row, the letter one character with the accent ("é"); a shortcut before it is left to its meaning.
+      checks.push([`38 Q17 (${name}): a "+" with an accent still open: no text is left in the old editor for iOS to select, the caret stays in the new row when it closes the old composition, and the next key, which carries the accent, types its letter alone, with an empty row's capital (the key after it is its own)`, L.q17.left === "" && at(L.q17.at, "cnew1", 0) && !L.q17.shift && !L.q17.then && same(L.q17.sent, [["ca", "Alpha´"], ["cnew1", "X"], ["cnew1", "Xy"]])]);
+      // …a finger on another row, the letter one character with the accent ("é").
       await edit38(pg, "cg");
       await compose38(pg, "´");
       await mark38(pg, 1);
       await tapRow(pg, "cb1");
       await confirm38(pg);
       const b1 = await caret38(pg);
-      L.q17r = { at: b1, cmd: await key38(pg, "´s", "KeyS", { metaKey: true }), key: await key38(pg, "é", "KeyE"), sent: (await texts38(pg)).slice(3) };
+      L.q17r = { at: b1, key: await key38(pg, "é", "KeyE"), sent: (await texts38(pg)).slice(3) };
       const bravo = "Bravo one";
-      checks.push([`38 Q17 (${name}): …a finger on another row: the caret where the finger was, and "é" types e there; a shortcut in between is not taken for it`, b1.row === "cb1" && b1.start !== null && !L.q17r.cmd && L.q17r.key && same(L.q17r.sent, [["cg", "Golf´"], ["cb1", bravo.slice(0, b1.start) + "e" + bravo.slice(b1.start)]])]);
+      checks.push([`38 Q17 (${name}): …a finger on another row: the caret where the finger was, and "é" types e there`, b1.row === "cb1" && b1.start !== null && L.q17r.key && same(L.q17r.sent, [["cg", "Golf´"], ["cb1", bravo.slice(0, b1.start) + "e" + bravo.slice(b1.start)]])]);
+      // …ANY key as the first one there comes with the accent, Return as "´\r" and ⌫ as "´\b" (measured), and does its own job.
+      const first17 = async (accent, ...keys) => {
+        await wsDo38(pg, `window.__PF_QA_DELTA([window.__UP("cb1", { text: "Bravo one", kind: "bulletPoint" })], "sync")`);
+        await edit38(pg, "ch");
+        await compose38(pg, accent);
+        await tapRow(pg, "cb1");
+        const from = await pg.evaluate(() => window.__PF_QA_CALLS.length);
+        const taken = [];
+        for (const k of keys) taken.push(await key38(pg, ...k));
+        const sent = await pg.evaluate((from) => window.__PF_QA_CALLS.slice(from).filter((c) => /^(commit_new_node|set_text|set_kind|delete_node)$/.test(c.cmd)).map((c) => [c.cmd, c.args.node, c.args.before ?? c.args.text ?? c.args.kind, c.args.after ?? null]), from);
+        return { taken, sent };
+      };
+      const [lo, hi] = [bravo.slice(0, b1.start), bravo.slice(b1.start)];
+      L.q17k = {
+        enter: await first17("´", ["´\r", "Enter"]),
+        back: await first17("´", ["´\b", "Backspace"]),
+        kind: await first17("´", ["´2", "Digit2", { metaKey: true }]),
+        all: await first17("´", ["á", "KeyA", { metaKey: true }]),
+      };
+      checks.push([`38 Q17 (${name}): …Return splits the row, ⌫ deletes the character before the caret, ⌘2 makes a checkbox, each as the first key there; ⌘A is left to WebKit`, b1.start > 0 && same(L.q17k, { enter: { taken: [true], sent: [["commit_new_node", "cb1", lo, hi]] }, back: { taken: [true], sent: [["set_text", "cb1", lo.slice(0, -1) + hi, null]] }, kind: { taken: [true], sent: [["set_kind", "cb1", "checkbox", null]] }, all: { taken: [false], sent: [] } })]);
+      L.q17a = {
+        again: await first17("´", ["´", "KeyE"], ["é", "KeyE"]),
+        other: await first17("^", ["é", "Digit2"]),
+        arrow: await first17("´", ["ArrowLeft", "ArrowLeft"], ["é", "Digit2"]),
+      };
+      checks.push([`38 Q17 (${name}): …a second ⌥E there leaves no accent of its own and its é is é; an é typed by its own key after a ^ stays é, and so does one after an arrow, which has used the accent up`, same(L.q17a, { again: { taken: [true, false], sent: [["set_text", "cb1", lo + "é" + hi, null]] }, other: { taken: [false], sent: [["set_text", "cb1", lo + "é" + hi, null]] }, arrow: { taken: [false, false], sent: [["set_text", "cb1", lo + "é" + hi, null]] } })]);
+      // …and in the accent's OWN row, where no keydown can stop what is typed.
+      await edit38(pg, "cb2");
+      await compose38(pg, "´");
+      const own17 = await pg.evaluate(() => window.__PF_QA_CALLS.length);
+      await over38(pg, "´\b", "Backspace", "ó\b");
+      L.q17w = { back: await pg.evaluate(() => document.activeElement.textContent) };
+      await compose38(pg, "´");
+      await over38(pg, "´\r", "Enter", "ó\r");
+      L.q17w.sent = await pg.evaluate((from) => window.__PF_QA_CALLS.slice(from).filter((c) => /^(commit_new_node|set_text)$/.test(c.cmd)).map((c) => [c.cmd, c.args.node, c.args.before ?? c.args.text, c.args.after ?? null]), own17);
+      checks.push([`38 Q17 (${name}): …in the accent's OWN row ⌫ takes the accent back and Return makes a row, with no control character in either`, same(L.q17w, { back: "Bravo two", sent: [["set_text", "cb2", "Bravo twó", null], ["commit_new_node", "cb2", "Bravo twó", ""]] })]);
+      await pg.evaluate(() => window.__PF_QA_DELTA([window.__UP("cb2", { text: "Bravo two" })], "sync"));
       // …a finger on a row's NOTE, whose field is another one.
       await edit38(pg, "ca");
       await compose38(pg, "¨");
       await tapSel(pg, `${row38("cd")} .node-note-static`, 200);
       L.q17n = { field: await pg.evaluate(() => document.activeElement.className), key: await key38(pg, "ü", "KeyU"), note: await pg.evaluate(() => document.activeElement.value), sent: (await calls38(pg, "set_note")).map((a) => [a.node, a.note]) };
       checks.push([`38 Q17 (${name}): …a finger on a row's note: "ü" types u there`, /note-textarea/.test(L.q17n.field) && L.q17n.key && L.q17n.note === "memou" && same(L.q17n.sent, [["cd", "memou"]])]);
-      // …and one left open in that NOTE. Its text node is WebKit's own, so there iOS does clear the selection: the row takes its caret back.
-      await pg.evaluate(() => ["compositionstart", "compositionupdate"].forEach((type, i) => document.activeElement.dispatchEvent(new CompositionEvent(type, { bubbles: true, data: ["", "´"][i] }))));
+      // …one left open in that NOTE, then a finger on another row's note. Its text node is WebKit's own, so there iOS does clear the
+      // selection: the note under the finger takes its caret back. And iOS 27 calls the next key a composing one, and types nothing for it.
+      const say17 = () => pg.evaluate(() => ["compositionstart", "compositionupdate"].forEach((type, i) => document.activeElement.dispatchEvent(new CompositionEvent(type, { bubbles: true, data: ["", "´"][i] }))));
+      const note17 = () => pg.evaluate(() => ({ row: window.__rowOf(document.activeElement), at: document.activeElement.selectionStart, ranges: getSelection().rangeCount }));
+      await say17();
+      await tapSel(pg, `${row38("ci")} .node-note-static`, 200);
+      L.q17m = { was: await note17() };
+      await pg.evaluate(() => getSelection().removeAllRanges());
+      await settle38(pg);
+      Object.assign(L.q17m, { now: await note17(), key: await key38(pg, "´x", "KeyX", { isComposing: true }), then: await key38(pg, "´\r", "Enter"), note: await pg.evaluate(() => document.activeElement.value) });
+      checks.push([`38 Q17 (${name}): …one left open in a note, then a finger on another row's NOTE: the caret is back after iOS clears the selection, and the next key types its letter there`, same(L.q17m, { was: { row: "ci", at: 4, ranges: 1 }, now: { row: "ci", at: 4, ranges: 1 }, key: true, then: true, note: "listx\n" })]);
+      // …and one left open in a NOTE, then a finger on a row. Its text node is WebKit's own, so there iOS does clear the selection: the row takes its caret back.
+      await say17();
       await tapRow(pg, "cb2");
       const b2 = await caret38(pg);
       await pg.evaluate(() => getSelection().removeAllRanges());
@@ -35028,6 +35103,7 @@ const mobileCaret = await (async () => {
     await mac.addInitScript(tauriStub, { rev: 1, nodes: NODES38, canUndo: false, canRedo: false });
     await mac.goto(URL_, { waitUntil: "domcontentloaded" });
     await mac.waitForSelector(".node-row", { timeout: 15000 });
+    await mac.evaluate(`window.__TYPE38 = ${type38}`);
     log.mac = await mac.evaluate(() => ["Back", "Forward", "Home"].map((t) => document.querySelector(`.topbar .bar-btn[title="${t}"]`)).map((b) => [b.disabled, b.getAttribute("aria-disabled")]));
     checks.push(["38 Q6 (desktop): ‹ › ⌂ with nowhere to go keep the disabled attribute and say no aria-disabled", same(log.mac, [[true, null], [true, null], [true, null]])]);
     // Q16 — the editor is the Mac's too: a composition that ends is sent as ever, once, and one that a click on another

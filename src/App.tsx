@@ -57,6 +57,7 @@ import { useNotice } from "./state/notice";
 import { takeJoinFold } from "./state/joinFold";
 import { caps, isPhantomPress, MOBILE_BACKGROUND } from "./lib/platform";
 import { installNativeInput, isNativePinchPayload } from "./lib/nativeInput";
+import { installAccentKeys } from "./lib/cutComposition";
 import { installKeyboard } from "./state/keyboard";
 import { installPaneDrawer } from "./state/paneDrawer";
 import { installSwitchCancels } from "./lib/switchCancels";
@@ -583,6 +584,9 @@ export default function App() {
   // is claimed. Declared AFTER the window-level shortcuts, so the claim (window bubble) runs
   // after App's own handler. The desktop never listens.
   useEffect(() => (caps.nativeKeyBridge ? installNativeInput() : undefined), []);
+
+  // iOS: the key after an accent left open in another field (⌥E, then a finger), without the accent.
+  useEffect(() => (caps.nativeKeyBridge ? installAccentKeys() : undefined), []);
 
   // Mobile: the soft keyboard (Phase 12.2, D12.1) — native code ends the web view at a docked
   // soft keyboard and says so on `input://keyboard`; this window keeps what it heard

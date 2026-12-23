@@ -20,7 +20,7 @@ import {
   setSelectionPoints,
   verticalCaretTarget,
 } from "../lib/caret";
-import { cutComposition, endCutComposition, letterAfterCut } from "../lib/cutComposition";
+import { cutComposition } from "../lib/cutComposition";
 import { resolveKey, type EditorKey } from "../lib/keys";
 import { Theme } from "../lib/layout";
 import { deleteKind, deleteRange } from "../lib/deleteRange";
@@ -275,8 +275,6 @@ export const RowEditor = memo(function RowEditor(p: RowEditorProps) {
    * page's next caret position when it is none (lib/editKeys.ts, `placeCaretAfterDelete`). */
   const caretReq = useRef<CaretReq | null>(null);
   const composing = useRef(false);
-  /** What is being composed, as the input method last gave it (read only when the edit ends in the middle). */
-  const composed = useRef("");
 
   const focusEpoch = useWindowState((s) => (p.isFocused ? s.focusEpoch : 0));
   const caretIntent = useWindowState((s) => (p.isFocused ? s.caretIntent : null));
@@ -538,7 +536,7 @@ export const RowEditor = memo(function RowEditor(p: RowEditorProps) {
       if (!composing.current) return;
       composing.current = false;
       if (mirror.get(p.nodeId)) saveComposed.current?.(ed); // a deleted row's text has nowhere to go
-      if (caps.caretSameStep) cutComposition(ed, composed.current); // iOS: see lib/cutComposition.ts
+      if (caps.caretSameStep) cutComposition(ed); // iOS: see lib/cutComposition.ts
     };
   }, [p.isFocused, p.nodeId]);
 
@@ -689,14 +687,6 @@ export const RowEditor = memo(function RowEditor(p: RowEditorProps) {
   };
 
   const onKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
-    // The first key after an accent left open in ANOTHER row (iOS): its letter alone, with the keyboard's
-    // own capital in an empty row, as the key would have typed it.
-    const bare = composing.current ? null : letterAfterCut(e);
-    if (bare !== null) {
-      e.preventDefault();
-      insertText(capStart.current && value === "" ? bare.toUpperCase() : bare);
-      return;
-    }
     // During IME composition every key belongs to the IME (Enter commits the
     // candidate — intercepting it would split the node mid-composition).
     if (composing.current || e.nativeEvent.isComposing) return;
@@ -1058,11 +1048,6 @@ export const RowEditor = memo(function RowEditor(p: RowEditorProps) {
         onBlur={onBlur}
         onCompositionStart={() => {
           composing.current = true;
-          composed.current = "";
-          endCutComposition();
-        }}
-        onCompositionUpdate={(e) => {
-          composed.current = e.data;
         }}
         onCompositionEnd={() => {
           composing.current = false;
@@ -1191,15 +1176,19 @@ export const NoteEditor = memo(function NoteEditor(p: {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [p.isNoteFocused, focusEpoch]);
 
-  // A composition the end of the edit cuts off, as in RowEditor; the note's text is sent as it is typed.
-  const composed = useRef<string | null>(null);
-  useLayoutEffect(() => {
-    if (!p.isNoteFocused) return;
-    return () => {
-      if (composed.current !== null && caps.caretSameStep) cutComposition(null, composed.current);
-      composed.current = null;
+  // iOS: an accent left open in ANOTHER note takes the page's selection with it, as in RowEditor.
+  const lastSel = useRef(0);
+  useEffect(() => {
+    if (!caps.caretSameStep || !p.isNoteFocused) return;
+    const onSelection = () => {
+      const ta = taRef.current;
+      if (!ta || document.activeElement !== ta) return;
+      if (document.getSelection()?.rangeCount) lastSel.current = ta.selectionStart;
+      else ta.setSelectionRange(lastSel.current, lastSel.current);
     };
-  }, [p.isNoteFocused, p.nodeId]);
+    document.addEventListener("selectionchange", onSelection);
+    return () => document.removeEventListener("selectionchange", onSelection);
+  }, [p.isNoteFocused]);
 
   if (!rec) return null;
   if (rec.note === "" && !p.isNoteFocused) return null;
@@ -1219,13 +1208,6 @@ export const NoteEditor = memo(function NoteEditor(p: {
             void api.setNote(p.nodeId, e.target.value);
           }}
           onKeyDown={(e) => {
-            // The first key after an accent left open in a row, as in RowEditor's own keydown (iOS).
-            const bare = letterAfterCut(e);
-            if (bare !== null) {
-              e.preventDefault();
-              document.execCommand("insertText", false, bare);
-              return;
-            }
             // Mobile only: the Mac's ⌥⌫ / ⌘⌫ / ⌥⌦ / ⌘⌦ (lib/editKeys.ts). A textarea has no IME
             // guard of its own; the claim stands down while composing.
             if (claimControlDelete(e, e.currentTarget)) return;
@@ -1237,16 +1219,6 @@ export const NoteEditor = memo(function NoteEditor(p: {
               e.preventDefault();
               s.focusNode(p.nodeId, "main", { type: "end" });
             }
-          }}
-          onCompositionStart={() => {
-            composed.current = "";
-            endCutComposition();
-          }}
-          onCompositionUpdate={(e) => {
-            composed.current = e.data;
-          }}
-          onCompositionEnd={() => {
-            composed.current = null;
           }}
           onSelect={(e) => noteCaret(p.nodeId, e.currentTarget.selectionStart, "note")}
           onBlur={(e) => {
