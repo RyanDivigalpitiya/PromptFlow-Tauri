@@ -34587,6 +34587,35 @@ const mobileCaret = await (async () => {
     await shellFrames(pg);
   };
   const texts38 = async (pg) => (await calls38(pg, "set_text")).map((a) => [a.node, a.text]);
+  /** What iOS does with a composition whose editor has left the page (measured with ⌥E in the iPad simulator, 2026-12-23):
+   * UIKit lets go of the marked text, and WebKit selects it to confirm it — in a node outside the page, which clears the
+   * page's selection, unless no text is left there. `mark38` takes the node and where the composition starts. */
+  const mark38 = (pg, len) =>
+    pg.evaluate((len) => {
+      const w = document.createTreeWalker(document.activeElement, NodeFilter.SHOW_TEXT);
+      while (w.nextNode()) window.__MARKED = w.currentNode;
+      window.__MARKED_AT = window.__MARKED.data.length - len;
+    }, len);
+  const confirm38 = async (pg) => {
+    await pg.evaluate(() => {
+      if (window.__MARKED.data.length > window.__MARKED_AT) return getSelection().removeAllRanges();
+      document.activeElement.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true, data: "" }));
+    });
+    await settle38(pg);
+  };
+  /** A hardware key as iOS hands it over; one nobody prevents types what it says. Answers whether it was prevented. */
+  const key38 = async (pg, key, code, mods = {}) => {
+    const prevented = await pg.evaluate(
+      ({ key, code, mods }) => {
+        const taken = !document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, cancelable: true, key, code, ...mods }));
+        if (!taken && !mods.metaKey && !/^[A-Z][A-Za-z]/.test(key)) document.execCommand("insertText", false, key);
+        return taken;
+      },
+      { key, code, mods },
+    );
+    await settle38(pg);
+    return prevented;
+  };
   const wsDo38 = async (pg, fn) => {
     await pg.evaluate((fn) => new Function("s", fn)(window.__W.getState()), fn);
     await settle38(pg, 200);
@@ -34954,6 +34983,44 @@ const mobileCaret = await (async () => {
       L.q16n.deleted = (await texts38(pg)).slice(3);
       checks.push([`38 Q16 (${name}): …a composition that ended before the tap is sent once, at its end; a row deleted on another device in the middle of one sends nothing`, same(L.q16n, { end: [["cd", "Delta語"]], after: [["cd", "Delta語"]], deleted: [["cd", "Delta語"]] })]);
       await pg.close();
+
+      // Q17 — an accent left open (⌥E), then another row: iOS closes the old composition a moment later and must not take
+      // the new row's caret with it, and the next key comes as the accent AND its letter, of which the letter is typed.
+      pg = await open38(idiom, { nodes: [...NODES38.filter((n) => n.id !== "cd"), node("cd", null, 3072, "Delta", "bulletPoint", { note: "memo" })] });
+      await edit38(pg, "ca");
+      await compose38(pg, "´");
+      await mark38(pg, 1);
+      await tapSel(pg, ".bottom-add .add-child-btn", 300);
+      const left = await pg.evaluate(() => window.__MARKED.data);
+      await confirm38(pg);
+      L.q17 = { left, at: await caret38(pg), shift: await key38(pg, "Shift", "ShiftLeft"), key: await key38(pg, "´x", "KeyX"), then: await key38(pg, "y", "KeyY"), sent: await texts38(pg) };
+      checks.push([`38 Q17 (${name}): a "+" with an accent still open: no text is left in the old editor for iOS to select, the caret stays in the new row when it closes the old composition, and the next key, which carries the accent, types its letter alone (the key after it is its own)`, L.q17.left === "" && at(L.q17.at, "cnew1", 0) && !L.q17.shift && L.q17.key && !L.q17.then && same(L.q17.sent, [["ca", "Alpha´"], ["cnew1", "X"], ["cnew1", "Xy"]])]);
+      // …a finger on another row, the letter one character with the accent ("é"); a shortcut before it is left to its meaning.
+      await edit38(pg, "cg");
+      await compose38(pg, "´");
+      await mark38(pg, 1);
+      await tapRow(pg, "cb1");
+      await confirm38(pg);
+      const b1 = await caret38(pg);
+      L.q17r = { at: b1, cmd: await key38(pg, "´s", "KeyS", { metaKey: true }), key: await key38(pg, "é", "KeyE"), sent: (await texts38(pg)).slice(3) };
+      const bravo = "Bravo one";
+      checks.push([`38 Q17 (${name}): …a finger on another row: the caret where the finger was, and "é" types e there; a shortcut in between is not taken for it`, b1.row === "cb1" && b1.start !== null && !L.q17r.cmd && L.q17r.key && same(L.q17r.sent, [["cg", "Golf´"], ["cb1", bravo.slice(0, b1.start) + "e" + bravo.slice(b1.start)]])]);
+      // …a finger on a row's NOTE, whose field is another one.
+      await edit38(pg, "ca");
+      await compose38(pg, "¨");
+      await tapSel(pg, `${row38("cd")} .node-note-static`, 200);
+      L.q17n = { field: await pg.evaluate(() => document.activeElement.className), key: await key38(pg, "ü", "KeyU"), note: await pg.evaluate(() => document.activeElement.value), sent: (await calls38(pg, "set_note")).map((a) => [a.node, a.note]) };
+      checks.push([`38 Q17 (${name}): …a finger on a row's note: "ü" types u there`, /note-textarea/.test(L.q17n.field) && L.q17n.key && L.q17n.note === "memou" && same(L.q17n.sent, [["cd", "memou"]])]);
+      // …and one left open in that NOTE. Its text node is WebKit's own, so there iOS does clear the selection: the row takes its caret back.
+      await pg.evaluate(() => ["compositionstart", "compositionupdate"].forEach((type, i) => document.activeElement.dispatchEvent(new CompositionEvent(type, { bubbles: true, data: ["", "´"][i] }))));
+      await tapRow(pg, "cb2");
+      const b2 = await caret38(pg);
+      await pg.evaluate(() => getSelection().removeAllRanges());
+      await settle38(pg);
+      L.q17o = { was: b2, now: await caret38(pg), key: await key38(pg, "´x", "KeyX"), sent: (await texts38(pg)).slice(-1) };
+      const two = "Bravo two";
+      checks.push([`38 Q17 (${name}): …one left open in a note, then a finger on a row: the row takes its caret back when iOS clears the selection, and the next key types its letter`, b2.row === "cb2" && b2.start !== null && same(L.q17o.now, b2) && L.q17o.key && same(L.q17o.sent, [["cb2", two.slice(0, b2.start) + "x" + two.slice(b2.start)]])]);
+      await pg.close();
     }
     // Q6 — the desktop's ‹ › ⌂ are as they were: `disabled`, no handler on their press (section 35's F4 presses one).
     const mac = await b.newPage({ viewport: { width: 1100, height: 760 }, deviceScaleFactor: 1, colorScheme: "dark" });
@@ -34979,6 +35046,13 @@ const mobileCaret = await (async () => {
     await click38("cb1");
     log.mac16 = { end: macEnd, after: macAfter, cut: (await texts38(mac)).slice(macAfter.length) };
     checks.push(["38 Q16 (desktop): a composition that ends is one set_text at its end and nothing as the row is left; one cut off by a click on another row is saved", same(log.mac16, { end: [["cd", "Delta語"]], after: [["cd", "Delta語"]], cut: [["ca", "Alpha語"]] })]);
+    // Q17 — the Mac's text input ends a composition with the selection, and its next key is plain: nothing is emptied or taken.
+    await click38("ch");
+    await compose38(mac, "´");
+    await mark38(mac, 1);
+    await click38("cc");
+    log.mac17 = { left: await mac.evaluate(() => window.__MARKED.data), key: await key38(mac, "´x", "KeyX") };
+    checks.push(["38 Q17 (desktop): an accent left open by a click on another row: the old text is not touched and the next key is its own", same(log.mac17, { left: "Hotel´", key: false })]);
     ranToEnd = true;
   } catch (err) {
     log.aborted = String(err?.stack ?? err).slice(0, 600);
