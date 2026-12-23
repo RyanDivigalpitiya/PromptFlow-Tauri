@@ -75,7 +75,7 @@ Each key of Phase 3's parity matrix (`src/spike/matrix.ts`, 126 rows across the 
 | ⌘Z / ⇧⌘Z in the template sheet | its own undo / redo | the keyboard bar's Undo / Redo (its `sheet` mode, Phase 12) |
 | ⌥Enter in the template body; ⌃Enter in its name | a newline; on to the body | the soft keyboard's Return; a tap on the body |
 | Tab / ⇧Tab in the template body | nest the touched list lines | typing or deleting the leading spaces (the model is leading spaces): slower, not lost |
-| ⌘A / ⌘C / ⌘X / ⌘V (Edit ▸ Select All, Copy, Cut, Paste) | text editing | iOS's handles and edit menu (Phase 12, 12.4) |
+| ⌘A / ⌘C / ⌘X / ⌘V (Edit ▸ Select All, Copy, Cut, Paste) | text editing; nodes copied in PromptFlow paste as nodes | iOS's handles and edit menu (Phase 12, 12.4); Paste is also on the keyboard bar, by the same rule (`pasteIntoRow`): copied nodes go in as nodes, except into a prompt, and a pairing code is refused; a node's Copy is on the selection bar (hold a row) |
 | ⌘N, ⌘W, ⌘M, ⌘H, ⌥⌘H, ⌘Q, ⌃⌘F (File ▸ New Window, Close Window; Window ▸ Minimize, Full Screen; PromptFlow ▸ Hide, Hide Others, Quit) | windows and the app | iOS's own (an iPhone app has one window) |
 | PromptFlow ▸ About, Services, Show All; Window ▸ Zoom (no keys) | the app's and the window's own | iOS's own |
 | ⌘⌃⇧7, ⌘⌃⇧8 (DEV builds only) | seed a large tree; measure idle frames | none: developer tools, not routes |

@@ -46,8 +46,7 @@ import { caps } from "../lib/platform";
 import { afterBoldToggle, type StartBold } from "../lib/startBold";
 import { MOBILE_TEXT_TRAITS } from "../lib/textTraits";
 import { pendingAfterSelection, runsAcrossEdit, toggleAtCaret, type PendingTyping } from "../lib/typingStyle";
-import { copiedNodesFor } from "../lib/nodeClipboard";
-import { setPasteTarget } from "../state/pasteTarget";
+import { pasteIntoRow, setPasteTarget } from "../state/pasteTarget";
 import { tapRegionRef } from "../lib/touchPress";
 import type { NodeRec } from "../lib/types";
 import { applyWrap, wrapAction, wrapRuns } from "../lib/wrap";
@@ -57,7 +56,6 @@ import {
   moveFocused,
   noteCaret,
   noteCaretLeaving,
-  pasteNodesBelow,
   performDecision,
   setCollapsed,
   setKindGuarded,
@@ -474,7 +472,7 @@ export const RowEditor = memo(function RowEditor(p: RowEditorProps) {
   capWasFocused.current = p.isFocused;
 
   // The iPhone toolbar's Paste (state/pasteTarget.ts): while focused, this editor is the target, and
-  // it pastes through its own `insertText` (assigned to the ref below, where it is defined).
+  // it pastes as `onPaste` does, by `pasteIntoRow` (assigned to the ref below, beside `insertText`).
   const pasteRef = useRef<((text: string) => void) | null>(null);
   useEffect(() => {
     if (!p.isFocused) return;
@@ -604,7 +602,7 @@ export const RowEditor = memo(function RowEditor(p: RowEditorProps) {
     const next = value.slice(0, sel.start) + ins + value.slice(sel.end);
     commitText(next, sel.start + ins.length, undefined, false, { from: sel.start, to: sel.end });
   };
-  pasteRef.current = insertText;
+  pasteRef.current = (text) => pasteIntoRow(p.nodeId, text, insertText);
 
   /** ⌘B / ⌘I / ⌘U over [selStart, selEnd): the style's runs toggled there, the selection kept,
    * the text re-sent with its runs. The keydown's path — and, on mobile, the edit menu's Bold /
@@ -1023,16 +1021,7 @@ export const RowEditor = memo(function RowEditor(p: RowEditorProps) {
         }}
         onPaste={(e) => {
           e.preventDefault();
-          const text = e.clipboardData.getData("text/plain");
-          // Nodes copied in PromptFlow (a selection's ⌘C, ⋯ ▸ Copy) paste as NODES below this
-          // row — except into a prompt, whose text panel takes them as the bullet list the
-          // pasteboard holds (lib/nodeClipboard.ts).
-          const trees = rec.kind === "promptDraft" ? null : copiedNodesFor(text);
-          if (trees) {
-            void pasteNodesBelow(p.nodeId, trees);
-            return;
-          }
-          insertText(text);
+          pasteIntoRow(p.nodeId, e.clipboardData.getData("text/plain"), insertText);
         }}
         onCopy={(e) => {
           // ⌘C is RAW text (never the browser's styled-HTML flavor).

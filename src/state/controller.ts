@@ -970,8 +970,9 @@ export async function copyBlock(ids: string[]) {
  * is an expanded parent or the drill root, else its next siblings — and an EMPTY row is
  * replaced (`Store::paste_nodes`). The caret goes to the end of the last pasted row drawn;
  * when none is drawn it stays, and if its row was the replaced one, it goes to the row above
- * (or below) as a prune's would. */
-export async function pasteNodesBelow(nodeId: string, trees: ClipNode[]) {
+ * (or below) as a prune's would. `focus: false` (the iPhone toolbar's Paste whose editor closed
+ * meanwhile) leaves the caret alone, as `deleteBlockAndFocus`'s does. */
+export async function pasteNodesBelow(nodeId: string, trees: ClipNode[], opts: { focus?: boolean } = {}) {
   const s = ws();
   if (!mirror.get(nodeId)) return;
   const isDrillRoot = s.drill === nodeId;
@@ -984,6 +985,10 @@ export async function pasteNodesBelow(nodeId: string, trees: ClipNode[]) {
     s.hideCompleted,
     isDrillRoot,
   );
+  if (opts.focus === false) {
+    if (out.expand.length > 0) ws().expandMany(out.expand);
+    return;
+  }
   await applyOut(out, { type: "end" });
   if (!out.newNode && !mirror.get(nodeId) && fallback && mirror.get(fallback.nodeId)) {
     ws().focusNode(fallback.nodeId, "main", fallback === above ? { type: "end" } : { type: "start" });

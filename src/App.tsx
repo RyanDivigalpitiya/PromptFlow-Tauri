@@ -95,7 +95,8 @@ function AppNotice() {
  * CAPTURE phase, so it is decided before any editor's own handler (React listens below the
  * window), on the Mac, the iPad and the iPhone alike. Its notice names where the code does belong:
  * the device being paired, on the Mac; Settings ▸ Sync's pairing field, on the device itself
- * (`caps.pairingFirstRun`; Phase 13, D13.12). */
+ * (`caps.pairingFirstRun`; Phase 13, D13.12). The iPhone toolbar's Paste fires no event: `pasteInto`
+ * (state/pasteTarget.ts) refuses there. */
 function refuseStrayPairingCode(e: ClipboardEvent | DragEvent) {
   const t = e.target instanceof Element ? e.target : null;
   if (t?.closest("[data-pair-field]")) return;
