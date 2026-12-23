@@ -680,6 +680,7 @@ def caret_group():
         e2 = edit_of(dump())
         taps = 2 if e2.get("focusId") == r["node"] else 0
     info_row("finger tap on a static row", focused_after_taps=taps, sel=edit_of(dump()).get("sel"), k=k)
+    caret_past_an_accent()
     escape_after_typing()
 
 
@@ -754,6 +755,36 @@ def caret_goes_on():
     if zoomed.get("drill") != leaf or back.get("drill") is not None:
         raise Inconclusive(f"⌘O and ⌘[ did not zoom in and out: {zoomed.get('drill')}, then {back.get('drill')}")
     lands("⌘O, then ⌘[: the caret stays in its row through both, and the next letter goes in there", leaf, 3, "abcZ", zoomed_focus=zoomed.get("focusId"))
+
+
+def caret_past_an_accent():
+    """⌥E leaves an accent open in the staged leaf, and a finger goes to the row above it. iOS closes that
+    composition only after its editor has gone, and keeps the dead key (`lib/cutComposition.ts`): the new
+    row lost its caret, and with the caret kept the next letter accented the one before it. So: the caret
+    stays, the letter goes in alone, and the accent is in its own row and nowhere else."""
+    c = staged_leaf()
+    first, leaf, text = c["prevSibling"], c["node"], "first"
+    at = {r["id"]: r for r in dump()["gest"]["rows"]}.get(first)
+    if not at or not at.get("text"):
+        raise Inconclusive("the row above the staged leaf is not on screen")
+    px, py = (at["text"]["x"] + 12 + OFF[0]) * 2, (at["text"]["y"] + at["text"]["h"] / 2 + OFF[1]) * 2
+    n = len(lines_now())
+    sim("alt+e", "sleep:300")
+    if not wait_for(n, lambda e: e.get("type") == "compositionstart", 3):
+        raise Inconclusive("⌥E opened no composition")
+    sim(f"tappx:{px},{py}", "sleep:700")
+    there = edit_of(dump())
+    k = (there.get("sel") or [None])[0]
+    if there.get("focusId") != first:
+        raise Inconclusive(f"the finger did not reach the row above: {there.get('focusId')}")
+    want = text[:k] + "Z" + text[k:] if isinstance(k, int) else None
+    sim("text:Z")
+    typed = edit_of(settle_text(want))
+    sim("down", "sleep:500")
+    left = edit_of(dump())
+    step("caret", "an accent left open (⌥E), then a finger on another row: the caret stays there, the next letter goes in alone, and the accent is kept in its own row",
+         there.get("active") == "editor" and want is not None and typed.get("text") == want and left.get("focusId") == leaf and left.get("text") == "abc´",
+         sel=there.get("sel"), typed=typed.get("text"), want=want, left=left.get("text"))
 
 
 def escape_after_typing():
