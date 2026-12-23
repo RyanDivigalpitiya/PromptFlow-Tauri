@@ -206,6 +206,14 @@ export function hideEndVerdict(f: { sameField: boolean; visible: boolean; wasHid
   return "ended";
 }
 
+/** The hide key has put the keyboard away and nothing has brought it back since: the edit it left focused
+ * is one he has put down, not one he is in. It outlives the finger that disarms the end above — that tap
+ * is to decide what happens to the edit, and a ‹, a chevron or a bullet must then end it, as each did
+ * before they kept a live caret (`editLive`, controller.ts), never keep it with no keyboard or bring the
+ * keyboard back. Always false on the Mac, where `installKeyboard` never runs. */
+let putDown = false;
+export const keyboardPutDown = (): boolean => putDown;
+
 /** Listen for the keyboard (mobile: `App.tsx`, behind `caps.keyboardAvoidance`). A payload whose
  * shape is wrong or whose `seq` is not newer is dropped; otherwise the two properties are written
  * on `<html>` and then the state set, so a subscriber that reads layout reads it with the cover in
@@ -230,22 +238,34 @@ export function installKeyboard(hideEnds: boolean = caps.hideKeyEndsEdit, moves:
     armed = null;
     const verdict = hideEndVerdict({ sameField: document.activeElement === a.field && a.field.isConnected, visible: document.visibilityState === "visible", wasHidden: a.wasHidden });
     if (verdict === "ended") dismissField();
+    // Hidden meanwhile, the page kept the edit and its keyboard is still down; else the edit is over.
+    if (verdict !== "hidden") putDown = false;
     report(a, verdict);
   };
   const onVisibility = () => {
     if (armed && document.visibilityState !== "visible") armed.wasHidden = true;
   };
   // A finger on the page inside the grace: its tap decides (the row again keeps the edit, another
-  // row or the background moves or ends it), never the timer under it.
+  // row or the background moves or ends it), never the timer under it. `putDown` stays: it is what the
+  // tap asks.
   const onTouch = (e: PointerEvent) => {
     if (armed && e.pointerType !== "mouse") disarm("touched");
   };
   // Phase 15 (the phone): the page's WIDTH changing inside the grace is a display move — a close's
   // lone hide comes before the window has moved. Its height alone changing is the keyboard's own.
   const onResize = () => {
-    if (armed && Math.abs(window.innerWidth - armed.width) >= 1) disarm("resized");
+    if (armed && Math.abs(window.innerWidth - armed.width) >= 1) {
+      putDown = false;
+      disarm("resized");
+    }
+  };
+  // A field taking the focus is a new edit. (With a folio attached since, no payload need say a keyboard
+  // is back.)
+  const onFocusIn = () => {
+    putDown = false;
   };
   if (hideEnds) {
+    document.addEventListener("focusin", onFocusIn, true);
     document.addEventListener("visibilitychange", onVisibility);
     window.addEventListener("pointerdown", onTouch, true);
     if (moves) window.addEventListener("resize", onResize);
@@ -259,20 +279,24 @@ export function installKeyboard(hideEnds: boolean = caps.hideKeyEndsEdit, moves:
     root.style.setProperty("--pf-kb-cover", `${coverPx(next)}px`);
     useKeyboard.setState(next);
     if (!hideEnds) return;
-    if (armed) {
-      const why = hideEndDisarmedBy(raw);
-      if (why) disarm(why);
+    const why = hideEndDisarmedBy(raw);
+    if (why) {
+      putDown = false;
+      disarm(why);
     }
     if (!armed && hideArmsEnd(prev, raw, moves) && document.visibilityState === "visible") {
       const field = document.activeElement;
       if (field instanceof HTMLElement && barModeFor(fieldFacts(field)) !== null) {
         armed = { field, seq: raw.seq, at: performance.now(), width: window.innerWidth, wasHidden: false, timer: setTimeout(fire, HIDE_END_GRACE_MS) };
+        putDown = true;
       }
     }
   });
   return () => {
     if (armed) clearTimeout(armed.timer);
     armed = null;
+    putDown = false;
+    document.removeEventListener("focusin", onFocusIn, true);
     document.removeEventListener("visibilitychange", onVisibility);
     window.removeEventListener("pointerdown", onTouch, true);
     window.removeEventListener("resize", onResize);

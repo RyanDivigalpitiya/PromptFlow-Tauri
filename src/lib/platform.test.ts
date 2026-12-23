@@ -325,7 +325,8 @@ describe("outside a page (no stamp)", () => {
         caps.hideKeyEndsEdit ||
         caps.displayMoveKeepsEdit ||
         caps.outlineAnchor ||
-        caps.caretFollowSettles,
+        caps.caretFollowSettles ||
+        caps.caretSameStep,
     ).toBe(false);
     expect(fingerMode()).toBe(false);
     expect(stampedBy(1)).toBe(false);
@@ -382,14 +383,16 @@ describe("which idiom answers what (Phase 13)", () => {
       expect(Object.fromEntries(GATE4.map((k) => [k, c[k]]))).toEqual(want);
     });
   }
-  // Ryan's 2026-12-18 caret fixes: ⌘4's and the prune's caret moves are the desktop's until the mobile pass.
-  for (const [name, dataset, want] of [
-    ["the desktop (no stamp)", {}, true],
-    ["an iPad", { platform: "mobile", idiom: "pad" }, false],
-    ["an iPhone", { platform: "mobile", idiom: "phone" }, false],
+  // The caret rule's two answers: the Mac may MAKE a caret where there was none (Ryan, 2026-12-18); mobile
+  // makes none, and moves one that was there in the same step as the change that takes its row away.
+  for (const [name, dataset, makes, sameStep] of [
+    ["the desktop (no stamp)", {}, true, false],
+    ["an iPad", { platform: "mobile", idiom: "pad" }, false, true],
+    ["an iPhone", { platform: "mobile", idiom: "phone" }, false, true],
   ] as const) {
-    it(`caretRehomes on ${name}: ${want}`, async () => {
-      expect((await capsUnder(dataset)).caretRehomes).toBe(want);
+    it(`caretMakes and caretSameStep on ${name}: ${makes}, ${sameStep}`, async () => {
+      const c = await capsUnder(dataset);
+      expect([c.caretMakes, c.caretSameStep]).toEqual([makes, sameStep]);
     });
   }
   // Ryan's 2026-12-19 mockup: the row's +, zoom and ⋯ in one pill on the desktop; mobile keeps its

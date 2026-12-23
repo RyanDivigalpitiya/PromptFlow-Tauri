@@ -14449,8 +14449,21 @@ const kbd = await (async () => {
     k4.afterCheckbox = await focusOf(pk4);
     k4.menuAfter = await pk4.evaluate(() => !!document.querySelector("[data-row-actions-menu]"));
   }
-  // Divider → set_kind line, focus cleared (a divider has no editor), the bar gone.
+  // Divider → set_kind line, answered with the store's delta: a divider has no editor, and the caret is in the
+  // row below in the same commit, so the bar stays (section 38 Q1 reads the commit itself).
   {
+    await pk4.evaluate(async () => {
+      const { mirror } = await window.__PF_APP_IMPORT("/src/state/mirror.ts");
+      window.__PF_QA_ANSWER = (cmd, args) => {
+        if (cmd === "set_kind") window.__PF_QA_DELTA([{ type: "upsert", node: { ...mirror.get(args.node), kind: args.kind } }], "main");
+        return undefined;
+      };
+    });
+    k4.below = await pk4.evaluate(async () => {
+      const rows = (await window.__PF_APP_IMPORT("/src/state/controller.ts")).visibleRows().filter((r) => r.kind === "node");
+      const id = document.activeElement?.closest(".node-row")?.dataset.nodeId;
+      return rows[rows.findIndex((r) => r.nodeId === id) + 1]?.nodeId ?? null;
+    });
     const n = await callCount(pk4);
     await tapKb(pk4, "kind");
     await pk4.waitForTimeout(150);
@@ -14458,7 +14471,7 @@ const kbd = await (async () => {
     if (dv) await pk4.touchscreen.tap(dv.x + dv.width / 2, dv.y + dv.height / 2);
     await pk4.waitForTimeout(300);
     k4.divider = await callsSince(pk4, n);
-    k4.afterDivider = { focus: await focusOf(pk4), bar: await barThere(pk4) };
+    k4.afterDivider = { focus: await focusOf(pk4), sel: await selNow(pk4), bar: await barThere(pk4) };
   }
   k4.keys = await pk4.evaluate(() => window.__K4.map((r) => ({ ...r })));
   await pk4.close();
@@ -14488,7 +14501,7 @@ const kbd = await (async () => {
   checks.push(["22c K4: Complete → toggle_completed for the row (⌘Enter: the next sibling spawned, as on the Mac)", k4.complete.some((c) => c.cmd === "toggle_completed" && c.args.node === id20)]);
   const kindRow = k4.rows.kind;
   checks.push(["22c K4: Kind → the in-app picker with Bullet, Checkbox, Prompt, Divider; Checkbox → set_kind checkbox for the row being edited, the picker closed and the row still being edited", !!kindRow && same(k4.menu, ["Bullet", "Checkbox", "Prompt", "Divider"]) && one(k4.checkbox, "set_kind", { node: kindRow, kind: "checkbox" }) && !k4.menuAfter && k4.afterCheckbox.editor && k4.afterCheckbox.row === kindRow]);
-  checks.push(["22c K4: Kind → Divider → set_kind line, then nothing focused and the bar gone", !!kindRow && one(k4.divider, "set_kind", { node: kindRow, kind: "line" }) && k4.afterDivider.focus.focusId === null && !k4.afterDivider.focus.editor && k4.afterDivider.bar === false]);
+  checks.push(["22c K4: Kind → Divider → set_kind line, then the row below holds the caret, at its start, and the bar is still up", !!kindRow && !!k4.below && one(k4.divider, "set_kind", { node: kindRow, kind: "line" }) && k4.afterDivider.focus.editor && k4.afterDivider.focus.row === k4.below && k4.afterDivider.focus.focusId === k4.below && k4.afterDivider.sel?.start === 0 && k4.afterDivider.bar === true]);
   const styled = (calls, field) => calls.length === 1 && calls[0].cmd === "set_text" && same(calls[0].args[field], [0, 5]) && calls[0].args.node === k4.rows.bold;
   checks.push(["22c K4: Bold / Italic / Underline with [0, 5] selected → a set_text whose bold / italic / underline ranges are [0, 5]", styled(k4.bold, "boldRanges") && styled(k4.italic, "italicRanges") && styled(k4.underline, "underlineRanges")]);
   checks.push(["22c K4: Undo → undo; Redo → redo", one(k4.undo, "undo", {}) && one(k4.redo, "redo", {})]);
@@ -34419,6 +34432,338 @@ const stageFold = await (async () => {
 })();
 const stageFoldChecks = stageFold.checks;
 
+// ---- 38. Mobile: the caret is kept, never made, and moves in the same step (Ryan, 2026-12-23) --------
+qaSection("38. Mobile: the caret is kept, never made, and moves in the same step");
+// The iPad's and the iPhone's form of sections 34 and 35 (`caps.caretMakes`, `caps.caretSameStep`): a caret whose row
+// goes — a divider, a collapse, a tick under Hide Completed, an undo, another device — is in the row the Mac's rule
+// names in the SAME commit, because iOS ends the input session of an editor that leaves the page with no other focused
+// in that task; and nothing makes a caret where there was none, because on iOS that is also a keyboard. No page here
+// has iOS's keyboard, so "the same step" is read as the commit itself: `focus()` on the new row's editor is recorded
+// before a MutationObserver — it runs at the microtask checkpoint — has seen the old editor leave the document, and the
+// new row is the active element when it does. The store's answers are staged as the store gives them: the delta first,
+// from inside the command, the answer some ms later. Every page is a dev build, so all of it is under StrictMode.
+const mobileCaret = await (async () => {
+  const checks = [];
+  const log = {};
+  const pages = [];
+  let ranToEnd = false;
+  const same = (a, c) => JSON.stringify(a) === JSON.stringify(c);
+  const NODES38 = [
+    node("ca", null, 0, "Alpha", "bulletPoint"),
+    node("cb", null, 1024, "Bravo", "bulletPoint"),
+    node("cb1", "cb", 0, "Bravo one", "bulletPoint"),
+    node("cb2", "cb", 1024, "Bravo two", "bulletPoint"),
+    node("cb21", "cb2", 0, "deep", "bulletPoint"),
+    node("cc", null, 2048, "Charlie task", "checkbox"),
+    node("cd", null, 3072, "Delta", "bulletPoint"),
+    node("cg", null, 4096, "Golf", "bulletPoint"),
+    node("cg1", "cg", 0, "Golf one", "bulletPoint"),
+    node("ch", null, 5120, "Hotel", "bulletPoint"),
+  ];
+  const INIT38 = `
+    window.__PF_APP_IMPORT = (path) => { const hit = performance.getEntriesByType("resource").map((e) => e.name).filter((n) => new URL(n).pathname === path).pop(); return import(hit ?? path); };
+    window.__EV = [];
+    window.__rowOf = (el) => el?.closest?.(".node-row[data-node-id]")?.dataset.nodeId ?? null;
+    const focus0 = HTMLElement.prototype.focus;
+    HTMLElement.prototype.focus = function (...a) { window.__EV.push({ k: "focus", row: window.__rowOf(this) }); return focus0.apply(this, a); };
+    window.addEventListener("focusout", (e) => window.__EV.push({ k: "out", to: window.__rowOf(e.relatedTarget) }), true);
+    window.addEventListener("mousedown", (e) => window.__EV.push({ k: "down", prevented: e.defaultPrevented }));
+    /** Record from here: the editor focused now is the OLD one, and "gone" names the row active as it is seen to leave. */
+    window.__TRACK = () => {
+      window.__EV = [];
+      const ed = document.activeElement;
+      window.__OLD = ed;
+      window.__MO?.disconnect();
+      window.__MO = new MutationObserver(() => {
+        if (ed.isConnected) return;
+        window.__EV.push({ k: "gone", active: window.__rowOf(document.activeElement) });
+        window.__MO.disconnect();
+      });
+      window.__MO.observe(document, { childList: true, subtree: true });
+    };`;
+  /** The store's half of the commands these pages send. */
+  const ANSWERS38 = () => {
+    const M = () => window.__M;
+    window.__UP = (id, change) => ({ type: "upsert", node: { ...M().get(id), ...change } });
+    window.__DEL = (id) => M().descendants(id).map((x) => ({ type: "delete", id: x }));
+    const later = (out = {}) => new Promise((r) => setTimeout(() => r({ newNode: null, expand: [], moved: true, ...out }), 20));
+    window.__PF_QA_ANSWER = (cmd, a) => {
+      if (cmd === "set_kind") return window.__PF_QA_DELTA([window.__UP(a.node, { kind: a.kind })], "main"), later();
+      if (cmd === "delete_node") return window.__PF_QA_DELTA(window.__DEL(a.node), "main"), later();
+      if (cmd === "undo" && window.__UNDO) return window.__PF_QA_DELTA(window.__UNDO, "undo"), later();
+      if (cmd === "move_node_to") return window.__PF_QA_DELTA([window.__UP(a.node, { parent: a.newParent, position: -1024 })], "main"), later({ expand: a.newParent ? [a.newParent] : [] });
+      if (cmd === "paste_nodes") {
+        const at = M().get(a.target);
+        const rec = { ...at, id: "cpasted", text: a.trees.at(-1).text, position: at.position + 1 };
+        return window.__PF_QA_DELTA([{ type: "upsert", node: rec }, { type: "delete", id: a.target }], "main"), later({ newNode: rec.id });
+      }
+      return undefined;
+    };
+    window.__PF_QA_ASYNC_IPC = true;
+  };
+  const SIZE = { pad: { width: 1024, height: 1366 }, phone: { width: 402, height: 874 } };
+  const open38 = async (idiom, { nodes = NODES38, ...win } = {}) => {
+    const persisted = JSON.stringify({ collapsed: ["cg"], hideCompleted: false, fontSize: 16, drill: null, focusPaneExpanded: false, focusPaneLayout: "sidebar", focusSidebarWidth: 260, focusTopHeight: "auto", ...win });
+    const pg = await shellPage({ rev: 1, nodes, canUndo: true, canRedo: false }, { ...SIZE[idiom], idiom, hasTouch: true, isMobile: idiom === "phone", init: `${INIT38}localStorage.setItem("pf.win.main", ${JSON.stringify(persisted)});` });
+    pages.push(pg);
+    await pg.evaluate(async () => {
+      window.__M = (await window.__PF_APP_IMPORT("/src/state/mirror.ts")).mirror;
+      window.__W = (await window.__PF_APP_IMPORT("/src/state/windowState.ts")).useWindowState;
+      window.__SEL = (await window.__PF_APP_IMPORT("/src/lib/caret.ts")).selectionOffsets;
+    });
+    await pg.evaluate(ANSWERS38);
+    await settle38(pg, 250);
+    return pg;
+  };
+  const settle38 = async (pg, ms = 80) => {
+    await shellFrames(pg);
+    await pg.waitForTimeout(ms);
+  };
+  /** Where the caret is: the live editor's row and offset, the window's focus and zoom, and whether ANY field is active
+   * (a button a press left the focus on is not one: iOS has no such focus, and it raises no keyboard). */
+  const caret38 = (pg) =>
+    pg.evaluate(() => {
+      const a = document.activeElement;
+      const ed = a?.classList?.contains("node-editor") ? a : null;
+      const s = window.__W.getState();
+      return { row: window.__rowOf(ed), start: ed ? (window.__SEL(ed)?.start ?? null) : null, focusId: s.focusId, drill: s.drill, field: !!a && (a.isContentEditable || a.matches("input, textarea")) };
+    });
+  const at = (c, row, start) => c.row === row && c.focusId === row && c.start === start;
+  const nowhere = (c) => c.focusId === null && !c.field;
+  const track = (pg) => pg.evaluate(() => window.__TRACK());
+  const events = (pg) => pg.evaluate(() => window.__EV);
+  /** The new row's editor was focused before the old one was seen to leave, and held the focus as it left. */
+  const sameStep = (ev, row) => {
+    const gone = ev.findIndex((e) => e.k === "gone");
+    const focus = ev.findIndex((e) => e.k === "focus" && e.row === row);
+    return focus >= 0 && gone > focus && ev[gone].active === row;
+  };
+  const calls38 = (pg, cmd) => pg.evaluate((cmd) => window.__PF_QA_CALLS.filter((c) => c.cmd === cmd).map((c) => c.args), cmd);
+  const tapSel = async (pg, sel, ms = 80) => {
+    const bb = await pg.locator(sel).first().boundingBox({ timeout: 3000 });
+    await pg.touchscreen.tap(bb.x + bb.width / 2, bb.y + bb.height / 2);
+    await settle38(pg, ms);
+  };
+  const row38 = (id) => `.node-row[data-node-id="${id}"]`;
+  const tapRow = async (pg, id) => {
+    const bb = await pg.locator(`${row38(id)} .node-text-wrap`).first().boundingBox();
+    await pg.touchscreen.tap(bb.x + Math.min(12, bb.width / 2), bb.y + bb.height / 2);
+    await settle38(pg);
+  };
+  /** An EMPTY row, or one at an offset, focused as a tap on it would. */
+  const edit38 = async (pg, id, caret = { type: "end" }) => {
+    await pg.evaluate(({ id, caret }) => window.__W.getState().focusNode(id, "main", caret), { id, caret });
+    await settle38(pg);
+  };
+  let kbSeq = 0;
+  /** The soft keyboard, as native code says it: up; or its own hide key (UIKit's pair of hides, alone, no hardware keyboard). */
+  const kb38 = async (pg, up) => {
+    const send = (o) => pg.evaluate((p) => window.__PF_QA_EVENT("input://keyboard", p), { phase: "show", overlap: 380, height: 380, duration: 0, curve: 7, docked: true, local: true, hardware: false, since: 2000, seq: ++kbSeq, ...o });
+    if (up) await send({});
+    else for (const since of [2000, 8.6]) await send({ phase: "hide", overlap: 0, height: 0, docked: false, since });
+    await shellFrames(pg);
+  };
+  const kindTo = async (pg, label) => {
+    await pg.locator('.kb-bar [data-kb-action="kind"]').scrollIntoViewIfNeeded();
+    await tapSel(pg, '.kb-bar [data-kb-action="kind"]', 150);
+    if (!label) return;
+    await track(pg);
+    await tapSel(pg, `[data-row-actions-menu] [role="menuitem"]:has-text("${label}")`, 300);
+  };
+  /** A finger on a timeline: down at the first point, each `[ms, x, y]` a move, then up. */
+  const finger38 = async (pg, points) => {
+    const t0 = Date.now();
+    for (const [i, [t, x, y]] of points.entries()) {
+      await pg.waitForTimeout(Math.max(0, t0 + t - Date.now()));
+      await pg.evaluate(
+        ({ x, y, first }) => {
+          const node = first ? (window.__FN = document.elementFromPoint(x, y)) : window.__FN;
+          const list = document.createTouchList(document.createTouch(window, node, 7, x, y, x, y));
+          const p = { pointerId: 7, pointerType: "touch", isPrimary: true, button: first ? 0 : -1, buttons: 1, clientX: x, clientY: y, bubbles: true, cancelable: true, composed: true };
+          node.dispatchEvent(new PointerEvent(first ? "pointerdown" : "pointermove", p));
+          node.dispatchEvent(new TouchEvent(first ? "touchstart" : "touchmove", { bubbles: true, cancelable: true, composed: true, touches: list, targetTouches: list, changedTouches: list }));
+        },
+        { x, y, first: i === 0 },
+      );
+    }
+    const [, x, y] = points.at(-1);
+    await pg.evaluate(
+      ({ x, y }) => {
+        const node = window.__FN;
+        const list = document.createTouchList(document.createTouch(window, node, 7, x, y, x, y));
+        const none = document.createTouchList();
+        node.dispatchEvent(new PointerEvent("pointerup", { pointerId: 7, pointerType: "touch", isPrimary: true, button: 0, buttons: 0, clientX: x, clientY: y, bubbles: true, cancelable: true, composed: true }));
+        node.dispatchEvent(new TouchEvent("touchend", { bubbles: true, cancelable: true, composed: true, touches: none, targetTouches: none, changedTouches: list }));
+      },
+      { x, y },
+    );
+  };
+  try {
+    for (const idiom of ["pad", "phone"]) {
+      const name = idiom === "pad" ? "iPad" : "iPhone";
+      const L = (log[idiom] = {});
+
+      // Q1 — a divider, from the toolbar's Kind: the row below, the toolbar never unmounted.
+      let pg = await open38(idiom);
+      await tapRow(pg, "cc");
+      await kb38(pg, true);
+      await pg.evaluate(() => (window.__BAR = document.querySelector(".kb-bar")));
+      await kindTo(pg, "Divider");
+      L.q1 = { at: await caret38(pg), ev: await events(pg), bar: await pg.evaluate(() => !!window.__BAR && window.__BAR === document.querySelector(".kb-bar")), line: await pg.evaluate(() => window.__M.get("cc").kind) };
+      checks.push([`38 Q1 (${name}): the toolbar's Kind ▸ Divider: the caret is in the row BELOW, at its start, in the commit that takes the editor away, and the toolbar is the same element throughout`, L.q1.line === "line" && at(L.q1.at, "cd", 0) && sameStep(L.q1.ev, "cd") && L.q1.bar]);
+      // …and with no row below: the row above, at its end.
+      await tapRow(pg, "ch");
+      await kindTo(pg, "Divider");
+      L.q1b = { at: await caret38(pg), ev: await events(pg) };
+      checks.push([`38 Q1 (${name}): …on the LAST row: the row ABOVE, at its end, in the same commit`, at(L.q1b.at, "cg", 4) && sameStep(L.q1b.ev, "cg")]);
+      await pg.close();
+
+      // Q2 — the chevron over the caret; then of the caret's own row; then of a row it is not under.
+      pg = await open38(idiom);
+      await tapRow(pg, "cb21");
+      await track(pg);
+      await tapSel(pg, `${row38("cb")} button.chevron`, 500);
+      L.q2 = { at: await caret38(pg), ev: await events(pg) };
+      checks.push([`38 Q2 (${name}): a finger on the chevron of a row the caret is under: its press prevented, and the caret in that row, at its end, in the commit of the collapse`, at(L.q2.at, "cb", 5) && sameStep(L.q2.ev, "cb") && same(L.q2.ev.filter((e) => e.k === "down").map((e) => e.prevented), [true])]);
+      await track(pg);
+      await tapSel(pg, `${row38("cb")} button.chevron`, 500);
+      L.q2own = { at: await caret38(pg), ev: await events(pg), kept: await pg.evaluate(() => window.__OLD === document.activeElement) };
+      checks.push([`38 Q2 (${name}): …the chevron of the caret's OWN row leaves the same editor focused, its press prevented`, at(L.q2own.at, "cb", 5) && L.q2own.kept && !L.q2own.ev.some((e) => e.k === "out" || e.k === "gone") && same(L.q2own.ev.filter((e) => e.k === "down").map((e) => e.prevented), [true])]);
+      await tapRow(pg, "ca");
+      await track(pg);
+      await tapSel(pg, `${row38("cb")} button.chevron`, 500);
+      L.q2away = { at: await caret38(pg), ev: await events(pg) };
+      checks.push([`38 Q2 (${name}): …the chevron of a row it is NOT under still puts the caret away, its press not prevented`, nowhere(L.q2away.at) && same(L.q2away.ev.filter((e) => e.k === "down").map((e) => e.prevented), [false])]);
+      await pg.close();
+
+      // Q3 — a finger ticks the task being edited under Hide Completed.
+      pg = await open38(idiom, { hideCompleted: true });
+      await tapRow(pg, "cc");
+      await track(pg);
+      await tapSel(pg, `${row38("cc")} .glyph-slot`, 700);
+      const during = await caret38(pg);
+      await pg.waitForTimeout(1600);
+      L.q3 = { during, at: await caret38(pg), ev: await events(pg), gone: await pg.evaluate((s) => !document.querySelector(s), row38("cc")) };
+      checks.push([`38 Q3 (${name}): a finger's tick of the edited task under Hide Completed: the caret stays through the grace, then is in the NEXT row, at its end, in the commit that hides it`, during.row === "cc" && L.q3.gone && at(L.q3.at, "cd", 5) && sameStep(L.q3.ev, "cd")]);
+      await pg.close();
+
+      // Q4 — the TopBar's Undo of a Return in mid-word; a row deleted on another device; one whose delta never came.
+      pg = await open38(idiom);
+      await pg.evaluate(() => {
+        const d = window.__M.get("cd");
+        window.__UNDO = [{ type: "delete", id: "cnew" }, { type: "upsert", node: d }];
+        window.__PF_QA_DELTA([{ type: "upsert", node: { ...d, text: "Del" } }, { type: "upsert", node: { ...d, id: "cnew", text: "ta", position: 3500 } }], "main");
+      });
+      await settle38(pg, 300);
+      await edit38(pg, "cnew", { type: "start" });
+      await track(pg);
+      await tapSel(pg, ".topbar .tb-undo", 300);
+      L.q4 = { at: await caret38(pg), ev: await events(pg) };
+      checks.push([`38 Q4 (${name}): the TopBar's Undo of a Return: the caret is in the row the undo joined, AT THE JOIN, in the commit that takes the new row away`, at(L.q4.at, "cd", 3) && sameStep(L.q4.ev, "cd")]);
+      L.q4peer = await pg.evaluate(() => {
+        window.__PF_QA_DELTA(window.__DEL("cd"), "sync");
+        return { sync: window.__rowOf(document.activeElement), focusId: window.__W.getState().focusId };
+      });
+      await settle38(pg, 300);
+      L.q4peerAt = await caret38(pg);
+      checks.push([`38 Q4 (${name}): the edited row deleted on another device: the row above holds the caret when the store's delta RETURNS`, same(L.q4peer, { sync: "cc", focusId: "cc" }) && at(L.q4peerAt, "cc", 12)]);
+      await tapRow(pg, "cb1");
+      await track(pg);
+      await pg.evaluate(() => {
+        window.__PF_QA_MISS([{ type: "delete", id: "cb1" }]);
+        window.__PF_QA_DELTA([], "sync");
+      });
+      await settle38(pg, 300);
+      L.q4miss = { at: await caret38(pg), ev: await events(pg), gone: await pg.evaluate(() => window.__M.get("cb1") === undefined) };
+      checks.push([`38 Q4 (${name}): …a delete whose delta this window MISSED (it reads the store whole): the row above, in the same commit`, L.q4miss.gone && at(L.q4miss.at, "cb", 5) && sameStep(L.q4miss.ev, "cb")]);
+      await pg.close();
+
+      // Q9 — an abandoned EMPTY row: on the iPhone the pane's button, whose drawer any focus would close again; on
+      // the iPad a tap on the blank background. Q10 — Settings and the template sheet closed after an edit.
+      pg = await open38(idiom, { nodes: [...NODES38, node("ce", null, 3584, "", "bulletPoint")] });
+      await edit38(pg, "ce");
+      if (idiom === "phone") await tapSel(pg, '.topbar button[aria-label="Focus pane"]', 500);
+      else await pg.touchscreen.tap(500, 1200).then(() => settle38(pg, 300));
+      L.q9 = { at: await caret38(pg), deleted: await calls38(pg, "delete_node"), open: await pg.evaluate(() => window.__W.getState().focusPaneExpanded) };
+      checks.push([`38 Q9 (${name}): an EMPTY row left by ${idiom === "phone" ? "the focus pane's button is pruned, and the drawer stays open" : "a tap on the blank background is pruned"}, no caret made`, same(L.q9.deleted, [{ node: "ce" }]) && nowhere(L.q9.at) && L.q9.open === (idiom === "phone")]);
+      await pg.close();
+      pg = await open38(idiom);
+      await tapRow(pg, "cc");
+      await tapSel(pg, '.topbar button[title="Settings"]', 400);
+      await tapSel(pg, ".settings-head button", 400);
+      L.q10s = await caret38(pg);
+      await tapRow(pg, "cc");
+      await pg.evaluate(() => window.__PF_QA_EVENT("templates-menu-action", { action: "new" }));
+      await pg.waitForSelector(".tpl-sheet", { timeout: 5000 });
+      await settle38(pg, 300);
+      await tapSel(pg, '.tpl-sheet button[aria-label="Close"]', 400);
+      L.q10t = await caret38(pg);
+      checks.push([`38 Q10 (${name}): Settings, then the template sheet, opened over an edit and closed: neither gives a caret back (no keyboard asked for)`, nowhere(L.q10s) && nowhere(L.q10t)]);
+      await pg.close();
+
+      // Q11 — the Kind menu open when its row is HIDDEN: its choice would go to the row the caret moved to.
+      pg = await open38(idiom, { hideCompleted: true });
+      await tapRow(pg, "cc");
+      await kb38(pg, true);
+      await kindTo(pg, null);
+      const menuUp = await pg.evaluate(() => !!document.querySelector("[data-row-actions-menu]"));
+      await pg.evaluate(() => window.__PF_QA_DELTA([window.__UP("cc", { isCompleted: true })], "sync"));
+      await settle38(pg, 500);
+      L.q11 = { menuUp, menu: await pg.evaluate(() => !!document.querySelector("[data-row-actions-menu]")), at: await caret38(pg) };
+      checks.push([`38 Q11 (${name}): the Kind menu open when a tick from another device hides its row: the menu closes, the caret in the next row`, menuUp && !L.q11.menu && L.q11.at.row === "cd"]);
+      await pg.close();
+
+      // Q12 — a finger drops the row being edited into a COLLAPSED parent: its row must stay drawn until the answer.
+      pg = await open38(idiom);
+      await tapRow(pg, "ch");
+      await track(pg);
+      const g = await pg.locator(`${row38("ch")} .glyph-slot`).first().boundingBox();
+      const p = await pg.locator(row38("cg")).first().boundingBox();
+      const [gx, gy, dy] = [g.x + g.width / 2, g.y + g.height / 2, p.y + p.height - 4];
+      await finger38(pg, [[0, gx, gy], [650, gx, gy], [700, gx + 20, gy - 10], [760, gx + 40, dy], [820, gx + 44, dy], [900, gx + 44, dy]]);
+      await settle38(pg, 500);
+      L.q12 = { at: await caret38(pg), ev: await events(pg), moved: await calls38(pg, "move_node_to") };
+      checks.push([`38 Q12 (${name}): a finger drops the edited row into a collapsed parent: the caret is still in it, its editor never gone`, same(L.q12.moved, [{ node: "ch", newParent: "cg", after: null }]) && L.q12.at.row === "ch" && L.q12.at.focusId === "ch" && !L.q12.ev.some((e) => e.k === "gone")]);
+      await pg.close();
+
+      // Q14 — the keyboard's own hide key, then a finger inside its grace on the chevron over the caret.
+      pg = await open38(idiom);
+      await tapRow(pg, "cb21");
+      await kb38(pg, true);
+      await kb38(pg, false);
+      await pg.waitForTimeout(200);
+      await track(pg);
+      await tapSel(pg, `${row38("cb")} button.chevron`, 900);
+      L.q14c = { at: await caret38(pg), ev: await events(pg) };
+      checks.push([`38 Q14 (${name}): the keyboard's own hide key, and 200 ms later a finger on the chevron over the caret: the edit ends (nothing focused, its press not prevented), no caret with no keyboard`, nowhere(L.q14c.at) && same(L.q14c.ev.filter((e) => e.k === "down").map((e) => e.prevented), [false])]);
+      await pg.close();
+
+      // Q15 — nodes pasted over an EMPTY row under a blank one.
+      pg = await open38(idiom, { nodes: [...NODES38, node("cx", null, 3200, "", "bulletPoint"), node("ce", null, 3584, "", "bulletPoint")] });
+      await edit38(pg, "ce");
+      await pg.evaluate(async () => {
+        const { nodeCopy, rememberNodeCopy } = await window.__PF_APP_IMPORT("/src/lib/nodeClipboard.ts");
+        const copy = nodeCopy(["ca"], window.__M);
+        rememberNodeCopy(copy);
+        const dt = new DataTransfer();
+        dt.setData("text/plain", copy.text);
+        document.activeElement.dispatchEvent(new ClipboardEvent("paste", { clipboardData: dt, bubbles: true, cancelable: true }));
+      });
+      await settle38(pg, 400);
+      L.q15 = { at: await caret38(pg), pasted: (await calls38(pg, "paste_nodes")).length, deleted: await calls38(pg, "delete_node"), blank: await pg.evaluate(() => !!window.__M.get("cx")) };
+      checks.push([`38 Q15 (${name}): copied nodes pasted over an EMPTY row under a blank one: the caret in the pasted row, and the blank row still there (no delete_node)`, L.q15.pasted === 1 && at(L.q15.at, "cpasted", 5) && L.q15.blank && same(L.q15.deleted, [])]);
+      await pg.close();
+    }
+    ranToEnd = true;
+  } catch (err) {
+    log.aborted = String(err?.stack ?? err).slice(0, 600);
+  }
+  for (const pg of pages) await pg.close().catch(() => {});
+  checks.push([`38: every step of the section ran to its end${log.aborted ? ` (aborted: ${log.aborted})` : ""}`, ranToEnd]);
+  return { checks, log };
+})();
+const mobileCaretChecks = mobileCaret.checks;
+
 // ---- Report ------------------------------------------------------------------
 qaSection('Report');
 const eq = (a, b, tol = 0.6) => Math.abs(a - b) <= tol;
@@ -34696,6 +35041,7 @@ const checks = [
   ...navChecks,
   ...mobileChecks,
   ...stageFoldChecks,
+  ...mobileCaretChecks,
   ["no page errors" + (errors.length ? `: ${JSON.stringify(errors.slice(0, 3))}` : ""), errors.length === 0],
 ];
 console.log("\nrest    :", JSON.stringify(rest));
@@ -34774,6 +35120,7 @@ console.log("caret   :", JSON.stringify(caretSec.log));
 console.log("nav     :", JSON.stringify(navSec.log));
 console.log("mobile  :", JSON.stringify(mobileSec.log));
 console.log("stages  :", JSON.stringify(stageFold.log));
+console.log("mcaret  :", JSON.stringify(mobileCaret.log));
 if (errors.length) console.log("errors  :", errors.slice(0, 5));
 console.log();
 let failed = 0;

@@ -1,0 +1,436 @@
+// @vitest-environment happy-dom
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { Delta, DeltaOp, NodeRec, Snapshot } from "../lib/types";
+
+// The caret on the iPad and the iPhone (`caps.caretMakes`, `caps.caretSameStep`): one that was there is
+// KEPT, none is made, and it moves in the same step as the change that takes its row away. The controller,
+// the window state, the mirror, the flatten, the keyboard and the menus are the real ones; the store is a
+// small tree behind a stubbed `api`, whose commands answer when a test lets them, and the animation layer
+// runs its `apply` at once. React is not here, so "in the same step" is asserted SYNCHRONOUSLY: `focusId`
+// names the new row when the call that hid the old one returns, no timer or microtask having run, while the
+// rows on screen (`publishRows`, `draw()` below) are still the old ones. qa section 38 is the same rule in
+// WebKit, with the editors.
+let snapshot: Snapshot;
+let deliver: (d: Delta) => void;
+let keyboard: (p: unknown) => void;
+/** Every mutation asked of the store, in order. */
+const sent: { cmd: string; args: unknown[] }[] = [];
+type Out = { newNode: string | null; expand: string[]; moved: boolean };
+/** What a command does and answers; none: nothing, `{newNode: null}`. */
+let on: Record<string, (...args: never[]) => Promise<Out | void>> = {};
+vi.mock("@tauri-apps/api/webviewWindow", () => ({ getCurrentWebviewWindow: () => ({ label: "main" }) }));
+vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn(async () => undefined) }));
+vi.mock("../lib/api", () => ({
+  api: new Proxy({} as Record<string, unknown>, {
+    get: (_t, cmd: string) =>
+      cmd === "snapshot"
+        ? async () => snapshot
+        : async (...args: never[]) => {
+            sent.push({ cmd, args });
+            return (await on[cmd]?.(...args)) ?? { newNode: null, expand: [], moved: false };
+          },
+  }),
+  onDelta: async (cb: (d: Delta) => void) => ((deliver = cb), () => {}),
+  onKeyboard: async (cb: (p: unknown) => void) => ((keyboard = cb), () => {}),
+}));
+vi.mock("../lib/confirm", () => ({ confirmAction: vi.fn(async () => true) }));
+vi.mock("./collapseAnim", () => ({
+  runCollapseAnim: (_m: unknown, _r: unknown, _p: unknown, apply: () => void) => apply(),
+  runRowsAnim: (_p: unknown, _n: unknown, apply: () => void) => (apply(), true),
+  endAnimNow: vi.fn(),
+  isAnimating: () => false,
+}));
+vi.mock("./rowAnim", () => ({ markCompleting: vi.fn() }));
+
+const IPAD = { platform: "mobile", idiom: "pad" };
+const MAC = {};
+
+/** a · b › b1, b2 › b21 · c (a task) · d — every row's text is its own. */
+const rec = (id: string, parent: string | null, position: number, text: string, extra: Partial<NodeRec> = {}): NodeRec => ({
+  id, parent, position, text, note: "", kind: "bulletPoint", isCompleted: false, isHighlighted: false, stage: "planning", prefersExecuting: false, focusPosition: null, isCollapsed: false,
+  boldRanges: [], italicRanges: [], underlineRanges: [], createdAt: 1, updatedAt: 1, structureUpdatedAt: 1, completedAt: null, ...extra,
+});
+const TREE = () => [rec("a", null, 0, "Alpha"), rec("b", null, 1024, "Bravo"), rec("b1", "b", 0, "one"), rec("b2", "b", 1024, "two"), rec("b21", "b2", 0, "deep"), rec("c", null, 2048, "Charlie", { kind: "checkbox" }), rec("d", null, 3072, "Delta")];
+
+let off: () => void = () => {};
+/** A window of the app under `stamps`, its modules fresh (the caps are read once, at load), wired as App
+ * wires it, showing `nodes`. */
+async function open(stamps: Record<string, string>, nodes: NodeRec[] = TREE()) {
+  vi.resetModules();
+  document.documentElement.removeAttribute("data-platform");
+  document.documentElement.removeAttribute("data-idiom");
+  Object.assign(document.documentElement.dataset, stamps);
+  snapshot = { rev: 1, nodes, canUndo: false, canRedo: false };
+  const { mirror, startMirror } = await import("./mirror");
+  const ctl = await import("./controller");
+  const { useWindowState } = await import("./windowState");
+  const { flattenRoots, flattenDrillRoot } = await import("../lib/flatten");
+  const { useMenus } = await import("./menus");
+  const kb = await import("./keyboard");
+  await startMirror();
+  const ws = useWindowState.getState;
+  const unDeleted = mirror.onDeleted((ids, prior) => {
+    ctl.caretOnDeleted(ids, prior);
+    ws().purgeDeleted(ids);
+  });
+  let unKeep = ctl.installCaretKeeper();
+  off = () => (unKeep(), unDeleted());
+  let rev = 1;
+  const store = {
+    /** The next delta, as the store broadcasts it: `ops` on the tree as it stands. */
+    send: (ops: DeltaOp[], origin = "main") => deliver({ rev: ++rev, origin, ops, canUndo: true, canRedo: false }),
+    up: (id: string, change: Partial<NodeRec>): DeltaOp => ({ type: "upsert", node: { ...mirror.get(id)!, ...change } }),
+    del: (id: string): DeltaOp => ({ type: "delete", id }),
+    /** A delta this window missed: the next one finds a gap, and the mirror reads `nodes` whole. */
+    miss: (nodes: NodeRec[]) => {
+      snapshot = { rev: ++rev, nodes, canUndo: true, canRedo: false };
+      deliver({ rev: ++rev, origin: "sync", ops: [], canUndo: true, canRedo: false });
+      snapshot = { ...snapshot, rev };
+    },
+  };
+  /** OutlineView's render: the rows as they stand reach the screen. */
+  const draw = () => {
+    const s = ws();
+    ctl.publishRows(s.drill ? flattenDrillRoot(s.drill, s.collapsed, s.hideCompleted, s.keepVisible) : flattenRoots(s.collapsed, s.hideCompleted, s.keepVisible));
+  };
+  draw();
+  return {
+    ctl, mirror, ws, useWindowState, store, draw, useMenus, kb,
+    /** Put the caret in `id` and draw it. */
+    edit: (id: string, caret: Parameters<ReturnType<typeof ws>["focusNode"]>[2] = { type: "end" }) => (ws().focusNode(id, "main", caret), draw()),
+    /** The row holding the caret, and where in it. */
+    at: () => [ws().focusId, ws().focusId === null ? null : ws().caretIntent] as const,
+    reinstall: () => (unKeep = ctl.installCaretKeeper()),
+    uninstall: () => unKeep(),
+  };
+}
+type App = Awaited<ReturnType<typeof open>>;
+const END = { type: "end" };
+const START = { type: "start" };
+const cmds = (cmd: string) => sent.filter((c) => c.cmd === cmd).map((c) => c.args);
+const settle = (ms = 100) => vi.advanceTimersByTimeAsync(ms);
+
+beforeEach(() => {
+  vi.useFakeTimers();
+  localStorage.clear();
+  document.body.innerHTML = "";
+  sent.length = 0;
+  on = {};
+});
+afterEach(() => {
+  off();
+  off = () => {};
+  vi.useRealTimers();
+});
+
+/** The store's own half of the commands the tests let answer: the delta first, inside the command. */
+const kindFlips = (w: App) => (on.setKind = (async (id: string, kind: NodeRec["kind"]) => w.store.send([w.store.up(id, { kind })])) as never);
+const deletes = (w: App) => (on.deleteNode = (async (id: string) => w.store.send(w.mirror.descendants(id).map(w.store.del))) as never);
+const ticks = (w: App) => (on.toggleCompleted = (async (id: string) => w.store.send([w.store.up(id, { isCompleted: !w.mirror.get(id)!.isCompleted })])) as never);
+
+describe("mobile: the caret moves in the same step as the change that takes its row away", () => {
+  it("a collapse over the caret (a chevron, ⌘⇧E): to the collapsed row, at its end, at once — and the caret's own row's chevron moves nothing", async () => {
+    const w = await open(IPAD);
+    w.edit("b21", { type: "at", offset: 2 });
+    w.ctl.toggleCollapse("b2");
+    expect(w.at()).toEqual(["b2", END]);
+    w.draw();
+    w.ctl.toggleCollapse("b2");
+    w.draw();
+    w.edit("b21");
+    w.ctl.setCollapsedAll(true);
+    expect(w.at(), "⌘⇧E: the outermost collapsed row").toEqual(["b", END]);
+    w.draw();
+    const epoch = w.ws().focusEpoch;
+    w.ctl.toggleCollapse("b");
+    expect([w.ws().focusId, w.ws().focusEpoch]).toEqual(["b", epoch]);
+  });
+
+  it("a tick under Hide Completed: the caret stays through the grace, then goes to the next row in the grace's own timer", async () => {
+    const w = await open(IPAD);
+    ticks(w);
+    w.ws().setHideCompleted(true);
+    w.edit("c", { type: "at", offset: 3 });
+    await w.ctl.toggleCompleted("c");
+    w.draw();
+    await settle(1399);
+    expect(w.at()).toEqual(["c", { type: "at", offset: 3 }]);
+    vi.advanceTimersByTime(1);
+    expect(w.at()).toEqual(["d", END]);
+  });
+
+  it("Hide Completed switched on over a ticked row, and a tick from another device (no grace): the next row, at once", async () => {
+    const w = await open(IPAD, [...TREE().slice(0, 5), rec("c", null, 2048, "Charlie", { isCompleted: true }), rec("d", null, 3072, "Delta")]);
+    w.edit("c");
+    w.ctl.setHideCompleted(true);
+    expect(w.at()).toEqual(["d", END]);
+    w.draw();
+    w.edit("b21");
+    w.store.send([w.store.up("b2", { isCompleted: true })], "sync");
+    expect(w.at(), "a ticked parent of the caret's row").toEqual(["d", END]);
+  });
+
+  it("a divider: the row below at its start; the last row, the one above at its end; the only row, no caret", async () => {
+    const w = await open(IPAD);
+    kindFlips(w);
+    w.edit("a", { type: "at", offset: 2 });
+    const done = w.ctl.convertToDivider("a");
+    // The command's own delta, inside it: the answer has not come yet.
+    expect(w.at()).toEqual(["b", START]);
+    w.draw();
+    w.edit("b1");
+    await done;
+    expect(w.ws().focusId, "the answer moves nothing").toBe("b1");
+    w.edit("d");
+    await w.ctl.convertToDivider("d");
+    expect(w.at()).toEqual(["c", END]);
+    const one = await open(IPAD, [rec("a", null, 0, "Alpha")]);
+    kindFlips(one);
+    one.edit("a");
+    await one.ctl.convertToDivider("a");
+    expect(one.ws().focusId).toBeNull();
+  });
+
+  it("an EMPTY row made a divider is not pruned, however late the store's answer; a refused ⌘4 moves nothing", async () => {
+    const w = await open(IPAD, [rec("a", null, 0, "Alpha"), rec("e", null, 1024, ""), rec("d", null, 2048, "Delta")]);
+    on.setKind = (async (id: string, kind: NodeRec["kind"]) => {
+      await new Promise((r) => setTimeout(r, 20));
+      w.store.send([w.store.up(id, { kind })]);
+    }) as never;
+    w.edit("e");
+    void w.ctl.convertToDivider("e");
+    await settle(19);
+    expect(w.ws().focusId, "nothing moves before the store has agreed").toBe("e");
+    await settle(1);
+    expect(w.at()).toEqual(["d", START]);
+    w.draw();
+    await settle();
+    expect(cmds("deleteNode")).toEqual([]);
+    on.setKind = async () => {
+      throw "the store refused";
+    };
+    w.edit("a");
+    await expect(w.ctl.convertToDivider("a")).rejects.toBe("the store refused");
+    await settle();
+    expect(w.at()).toEqual(["a", END]);
+  });
+
+  it("a divider this window did not ask for — a redo, another device — and one made of a row whose NOTE is being edited", async () => {
+    const w = await open(IPAD);
+    w.edit("a");
+    w.store.send([w.store.up("a", { kind: "line" })], "redo");
+    expect(w.at()).toEqual(["b", START]);
+    w.draw();
+    w.ws().focusNode("c", "note", END as never);
+    w.store.send([w.store.up("c", { kind: "line" })], "sync");
+    expect([...w.at(), w.ws().focusField]).toEqual(["d", START, "main"]);
+  });
+
+  it("a delete: the row above; the first row, the one below; an undone split, the join; from another device", async () => {
+    const w = await open(IPAD);
+    w.edit("d");
+    w.store.send([w.store.del("d")], "sync");
+    expect(w.at()).toEqual(["c", END]);
+    w.draw();
+    w.edit("a");
+    w.store.send([w.store.del("a")]);
+    expect(w.at()).toEqual(["b", START]);
+    w.draw();
+    w.store.send([{ type: "upsert", node: rec("b22", "b2", 2048, "rest") }]);
+    w.draw();
+    w.edit("b22", START as never);
+    w.store.send([w.store.del("b22"), w.store.up("b21", { text: "deeprest" })], "undo");
+    expect(w.at(), "the join").toEqual(["b21", { type: "at", offset: 4 }]);
+  });
+
+  it("two deletes before one draw; and one delta that deletes the row and hides the row above it", async () => {
+    const w = await open(IPAD);
+    w.edit("d");
+    w.store.send([w.store.del("d")], "sync");
+    w.store.send([w.store.del("c")], "sync");
+    expect(w.at()).toEqual(["b21", END]);
+    const h = await open(IPAD);
+    h.ws().setHideCompleted(true);
+    h.edit("d");
+    h.store.send([h.store.del("d"), h.store.up("c", { isCompleted: true })], "sync");
+    expect(h.at(), "never c, which the same delta hid").toEqual(["b21", END]);
+  });
+
+  it("a delta this window missed (the mirror reads the store whole, no delete hook): the row above", async () => {
+    const w = await open(IPAD);
+    w.edit("c");
+    w.store.miss(TREE().filter((n) => n.id !== "c"));
+    await settle(0);
+    expect(w.mirror.get("c")).toBeUndefined();
+    expect(w.at()).toEqual(["b21", END]);
+  });
+
+  it("nodes pasted over an EMPTY row under a blank one: the blank row is passed through, never pruned, and the pasted row gets the caret", async () => {
+    const w = await open(IPAD, [rec("a", null, 0, "Alpha"), rec("x", null, 1024, ""), rec("e", null, 2048, ""), rec("d", null, 3072, "Delta")]);
+    on.pasteNodes = (async () => {
+      w.store.send([{ type: "upsert", node: rec("n", null, 2500, "Pasted") }, w.store.del("e")]);
+      expect(w.at(), "the delta took the edited row: its neighbour holds the caret").toEqual(["x", END]);
+      w.draw();
+      return { newNode: "n", expand: [], moved: false };
+    }) as never;
+    w.edit("e");
+    await w.ctl.pasteNodesBelow("e", []);
+    expect(w.at()).toEqual(["n", END]);
+    await settle();
+    expect(cmds("deleteNode")).toEqual([]);
+    expect(w.ws().exemptPruneOnce, "spent, not left behind").toBeNull();
+  });
+
+  it("a menu opened for the row that goes closes with it (a hide: MenuHost sees only deletes); one for another row stays", async () => {
+    const w = await open(IPAD);
+    w.ws().setHideCompleted(true);
+    const menu = (nodeId: string) => w.useMenus.setState({ open: { id: 1, nodeId } as never });
+    w.edit("c");
+    menu("a");
+    w.store.send([w.store.up("c", { isCompleted: true })], "sync");
+    expect([w.ws().focusId, w.useMenus.getState().open?.nodeId]).toEqual(["d", "a"]);
+    w.draw();
+    menu("d");
+    w.store.send([w.store.up("d", { isCompleted: true })], "sync");
+    expect([w.ws().focusId, w.useMenus.getState().open]).toEqual(["b21", null]);
+  });
+
+  it("installed, removed and installed again (StrictMode): removed, a collapse moves nothing at once; installed, it does", async () => {
+    const w = await open(IPAD);
+    w.edit("b21");
+    w.uninstall();
+    w.ctl.toggleCollapse("b");
+    expect(w.ws().focusId).toBe("b21");
+    w.ctl.toggleCollapse("b");
+    w.reinstall();
+    w.ctl.toggleCollapse("b");
+    expect(w.ws().focusId).toBe("b");
+  });
+});
+
+describe("mobile: a focus never stays on a row nobody draws, and none is made", () => {
+  it("a row hidden by something no hook hears: the edit ends (its editor is gone)", async () => {
+    const w = await open(IPAD);
+    w.edit("b1");
+    w.useWindowState.setState({ drill: "a" });
+    w.draw();
+    expect(w.ws().focusId).toBe("b1");
+    vi.advanceTimersByTime(0);
+    expect(w.ws().focusId).toBeNull();
+  });
+
+  it("a focus ahead of its row waits a second for it: kept when it comes, ended when it never does", async () => {
+    const w = await open(IPAD);
+    w.ws().focusNode("n", "main", START as never);
+    vi.advanceTimersByTime(900);
+    expect(w.ws().focusId).toBe("n");
+    w.store.send([{ type: "upsert", node: rec("n", null, 4096, "") }]);
+    w.draw();
+    vi.advanceTimersByTime(1000);
+    expect(w.ws().focusId).toBe("n");
+    w.ws().focusNode("never", "main", START as never);
+    vi.advanceTimersByTime(999);
+    expect(w.ws().focusId).toBe("never");
+    vi.advanceTimersByTime(1);
+    expect(w.ws().focusId).toBeNull();
+  });
+
+  it("an abandoned EMPTY row is pruned with no caret made, and a closed sheet gives none back", async () => {
+    const w = await open(IPAD, [rec("a", null, 0, "Alpha"), rec("e", null, 1024, "")]);
+    deletes(w);
+    w.edit("e");
+    w.ws().clearFocus();
+    await settle();
+    expect(cmds("deleteNode")).toEqual([["e"]]);
+    expect(w.ws().focusId).toBeNull();
+    const { useSettings } = await import("./settings");
+    w.draw();
+    w.edit("a");
+    useSettings.setState({ settingsOpen: true });
+    w.ws().clearFocus();
+    useSettings.setState({ settingsOpen: false });
+    await settle();
+    expect(w.ws().focusId).toBeNull();
+  });
+
+  /** A row's editor holding the focus, the soft keyboard up, then its own hide key. */
+  const hideKey = (w: App, id: string) => {
+    const ed = document.createElement("div");
+    ed.className = "node-editor";
+    ed.contentEditable = "true";
+    ed.tabIndex = 0;
+    document.body.appendChild(ed);
+    ed.focus();
+    w.edit(id);
+    const uninstall = w.kb.installKeyboard(true, false);
+    const pay = (o: object) => keyboard({ phase: "show", overlap: 400, height: 400, duration: 250, curve: 7, docked: true, local: true, hardware: false, since: 2000, ...o });
+    pay({ seq: 1 });
+    pay({ seq: 2, phase: "hide", overlap: 0, height: 0, docked: false });
+    return { ed, pay, uninstall };
+  };
+
+  it("the keyboard's own hide key, then the row goes: the edit ends with it, the caret not moved and the keyboard not brought back", async () => {
+    const w = await open(IPAD);
+    const k = hideKey(w, "b21");
+    expect(w.ctl.editLive()).toBe(false);
+    window.dispatchEvent(new PointerEvent("pointerdown", { pointerType: "touch" }));
+    expect(w.ctl.editLive(), "the finger that disarms the end does not make the edit live again").toBe(false);
+    w.ctl.toggleCollapse("b");
+    expect(w.ws().focusId).toBeNull();
+    k.uninstall();
+  });
+
+  it("…and once the keyboard is back, the caret moves as ever", async () => {
+    const w = await open(IPAD);
+    const k = hideKey(w, "b21");
+    k.pay({ seq: 3 });
+    expect(w.ctl.editLive()).toBe(true);
+    w.ctl.toggleCollapse("b");
+    expect(w.at()).toEqual(["b", END]);
+    k.uninstall();
+  });
+});
+
+describe("the Mac, unchanged: it waits, and it makes a caret where there was none", () => {
+  it("a collapse moves the caret after its 40 ms", async () => {
+    const w = await open(MAC);
+    w.edit("b21");
+    w.ctl.toggleCollapse("b");
+    w.draw();
+    vi.advanceTimersByTime(39);
+    expect(w.ws().focusId).toBe("b21");
+    vi.advanceTimersByTime(1);
+    expect(w.at()).toEqual(["b", END]);
+  });
+
+  it("a delete moves it a task later; a divider at the store's answer", async () => {
+    const w = await open(MAC);
+    w.edit("d");
+    w.store.send([w.store.del("d")], "sync");
+    expect(w.ws().focusId).toBeNull();
+    w.draw();
+    vi.advanceTimersByTime(0);
+    expect(w.at()).toEqual(["c", END]);
+    kindFlips(w);
+    w.edit("a");
+    const done = w.ctl.convertToDivider("a");
+    expect(w.ws().focusId).toBe("a");
+    await done;
+    expect(w.at()).toEqual(["b", START]);
+  });
+
+  it("an abandoned EMPTY row gives the caret to the row above, and a closed sheet gives it back", async () => {
+    const w = await open(MAC, [rec("a", null, 0, "Alpha"), rec("e", null, 1024, "")]);
+    deletes(w);
+    w.edit("e");
+    w.ws().clearFocus();
+    await settle();
+    expect(w.at()).toEqual(["a", END]);
+    const { useSettings } = await import("./settings");
+    useSettings.setState({ settingsOpen: true });
+    w.ws().clearFocus();
+    useSettings.setState({ settingsOpen: false });
+    await settle();
+    expect(w.ws().focusId).toBe("a");
+  });
+});

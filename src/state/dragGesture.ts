@@ -2,9 +2,10 @@ import { api } from "../lib/api";
 import { claimLivePress, PressMark, trackPress, type PressSource } from "../lib/pointerSession";
 import type { TouchClaim, TouchPoint } from "../lib/touchPress";
 import { OutlineLayout } from "../lib/layout";
+import { caps } from "../lib/platform";
 import type { NodeKind } from "../lib/types";
 import { endAnimNow, isAnimating, suppressGlideOnce } from "./collapseAnim";
-import { drillInto, toggleCompleted, visibleRows } from "./controller";
+import { caretInSubtree, drillInto, toggleCompleted, visibleRows } from "./controller";
 import { projectDrop, useDrag, type DropCandidate } from "./drag";
 import { mirror } from "./mirror";
 import { selectionIds, useSelection } from "./selection";
@@ -251,6 +252,10 @@ function armGlyph(
     // into the next Tab. And it must be armed either way, or the settle would animate
     // and disagree with the drop marker, whose projection frames are un-animated.
     suppressGlideOnce();
+    // Mobile: a row being edited inside the moved rows must stay drawn through the delta, or its editor is
+    // gone before the answer's expand brings it back. The first-child drop is the one that names a parent.
+    // A refused drop leaves that parent open.
+    if (caps.caretSameStep && proj.parentId !== null && proj.afterId === null && block.some(caretInSubtree)) useWindowState.getState().expandMany([proj.parentId]);
     void (async () => {
       const out =
         block.length > 1

@@ -269,15 +269,22 @@ export const caps: Readonly<{
    * the device MAY; `trackerChipsShown` (state/tracker.ts) is the live answer, and OutlineView renders
    * again when the page crosses the line. */
   trackerChipsWhenWide: boolean;
-  /** An edit that a gesture ends with the caret going NOWHERE moves the caret to a neighbouring row
-   * instead (Ryan, 2026-12-18: the caret always lives somewhere, Escape is the one way to put it
-   * away): ⌘4 makes the row a divider and the caret goes to the row below (else above,
-   * `convertToDivider`), and an abandoned EMPTY row pruned by a click away puts it on the row above
-   * (else below, `pruneIfEmptyOnDefocus`). The desktop only until the mobile pass decides it with the
-   * soft keyboard: both focuses come after the store's answer, outside the tap, where iOS shows a
-   * caret with no keyboard — and a tap away is how a finger puts the keyboard down. Mobile keeps the
-   * old ends (no caret). */
-  caretRehomes: boolean;
+  /** The caret rule may MAKE a caret where there is none (Ryan, 2026-12-18: "the caret always lives
+   * somewhere"): after a zoom, Back, Forward or Home with nothing being edited, after an abandoned empty
+   * row is pruned, and when Settings, the template editor or a tracker label edit closes. The Mac only.
+   * On iOS a caret is also a keyboard: made inside a tap it raises one nobody asked for, made later it is
+   * drawn nowhere and types nothing (both measured, 2026-12-22). So there a caret that was there is KEPT
+   * (`caretSameStep`) and none is made; a bare ↑ / ↓ brings one back everywhere (`restoreCaret`, which
+   * asks no cap). The same answer for the soft keyboard and a folio: the page cannot tell which one the
+   * next letter comes from. */
+  caretMakes: boolean;
+  /** A caret whose row stops being drawn — a collapse, a tick under Hide Completed, a divider, a delete,
+   * an undo, a change from elsewhere — moves to the row the caret rule names in the SAME commit that takes
+   * its row away (`keepCaretDrawn`, `caretOnDeleted`), where the Mac waits a task or 40 ms. iOS ends the
+   * input session of an editor that leaves the page with no other focused in the same task: a focus made
+   * even a few ms later bounces the keyboard or leaves a caret that types nothing. Mobile only; the Mac
+   * keeps its waits, which let a row that comes straight back keep its caret. */
+  caretSameStep: boolean;
 }> = Object.freeze({
   nativeMenus: !mobile,
   nativeConfirm: !mobile,
@@ -326,7 +333,8 @@ export const caps: Readonly<{
   projectTracker: idiom !== "phone",
   trackerStageCollapse: !mobile,
   trackerChipsWhenWide: mobile && idiom === "phone",
-  caretRehomes: !mobile,
+  caretMakes: !mobile,
+  caretSameStep: mobile,
 });
 
 /** The app background on mobile: solid, no glass (Ryan's brief, 2026-11-11). The

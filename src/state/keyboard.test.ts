@@ -14,7 +14,7 @@ vi.mock("../lib/api", () => ({
 }));
 
 const api = await import("../lib/api");
-const { coverPx, dismissField, DISPLAY_MOVE_WINDOW_MS, HIDE_ALONE_MS, HIDE_END_GRACE_MS, hideAfterMove, hideArmsEnd, hideEndDisarmedBy, hideEndVerdict, installKeyboard, KEYBOARD_REST, nextKeyboard, openStripForKeyboard, stripForcedShut, useKeyboard } = await import("./keyboard");
+const { coverPx, dismissField, DISPLAY_MOVE_WINDOW_MS, HIDE_ALONE_MS, HIDE_END_GRACE_MS, hideAfterMove, hideArmsEnd, hideEndDisarmedBy, hideEndVerdict, installKeyboard, KEYBOARD_REST, keyboardPutDown, nextKeyboard, openStripForKeyboard, stripForcedShut, useKeyboard } = await import("./keyboard");
 const { HIDE_END_EVENT } = await import("../lib/keyboardModel");
 
 const pay = (o: Partial<KeyboardPayload>): KeyboardPayload => ({
@@ -274,6 +274,49 @@ describe("the soft keyboard's own hide key (gate 4's G4-1)", () => {
     done();
   });
 
+  it("keyboardPutDown: true from the hide key on, through the finger that disarms the end — until a keyboard is back, a field takes the focus, or the edit ends", () => {
+    const put = (then: (s: ReturnType<typeof stage>) => void) => {
+      const s = stage();
+      expect(keyboardPutDown(), "the keyboard up").toBe(false);
+      s.send(hide({ seq: 2 }));
+      s.send(hide({ seq: 3, since: 8.6 }));
+      expect(keyboardPutDown(), "UIKit's pair of hides").toBe(true);
+      window.dispatchEvent(new PointerEvent("pointerdown", { pointerType: "touch" }));
+      vi.advanceTimersByTime(HIDE_END_GRACE_MS * 2);
+      expect([document.activeElement, keyboardPutDown()], "a finger: the edit is his tap's to decide").toEqual([s.ed, true]);
+      then(s);
+      const now = keyboardPutDown();
+      s.done();
+      return now;
+    };
+    expect(put(() => {}), "nothing since").toBe(true);
+    expect(keyboardPutDown(), "uninstalled").toBe(false);
+    expect(put((s) => s.send(pay({ seq: 4, hardware: false })))).toBe(false);
+    expect(put((s) => s.send(hide({ seq: 4, hardware: true }))), "a hardware keyboard connected").toBe(false);
+    expect(put((s) => (s.ed.blur(), s.ed.focus())), "a field takes the focus").toBe(false);
+  });
+
+  it("…the edit ended by the grace clears it; a page hidden meanwhile keeps the edit, and keeps it", () => {
+    {
+      const { send, done } = stage();
+      send(hide({ seq: 2 }));
+      vi.advanceTimersByTime(HIDE_END_GRACE_MS);
+      expect([document.activeElement, keyboardPutDown()]).toEqual([document.body, false]);
+      done();
+    }
+    {
+      const { ed, send, done } = stage();
+      send(hide({ seq: 2 }));
+      const vis = vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
+      document.dispatchEvent(new Event("visibilitychange"));
+      vis.mockReturnValue("visible");
+      vi.advanceTimersByTime(HIDE_END_GRACE_MS);
+      vis.mockRestore();
+      expect([document.activeElement, keyboardPutDown()]).toEqual([ed, true]);
+      done();
+    }
+  });
+
   it("arms nothing with nothing focused (Dismiss's own hide, a tap away), and nothing on the desktop's answer", () => {
     {
       const { ed, send, ends, done } = stage();
@@ -372,6 +415,7 @@ describe("G4-1 across a display move (Phase 15, D15.6) — the phone only", () =
     vi.advanceTimersByTime(HIDE_END_GRACE_MS * 2);
     expect(document.activeElement).toBe(ed);
     expect(ends).toEqual([expect.objectContaining({ seq: 2, verdict: "resized" })]);
+    expect(keyboardPutDown(), "iOS's hide, not the user's: the edit is live").toBe(false);
     done();
     setWidth(1024);
     setHeight(768);

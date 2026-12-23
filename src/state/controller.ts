@@ -13,7 +13,7 @@ import { nodeCopy, rememberNodeCopy, type ClipNode } from "../lib/nodeClipboard"
 import { toMarkdown } from "../lib/runs";
 import { inheritableKind, type NodeKind, type Stage } from "../lib/types";
 import { runCollapseAnim, runRowsAnim } from "./collapseAnim";
-import { mirror } from "./mirror";
+import { mirror, subscribeStructure } from "./mirror";
 import { noteTrackerAction } from "./tracker";
 import { markCompleting } from "./rowAnim";
 import { useSelection, type SelectionResolved } from "./selection";
@@ -21,7 +21,8 @@ import { beginTouchSelection } from "./touchSelect";
 import { useWindowState, type CaretIntent, type FocusField } from "./windowState";
 import { caps } from "../lib/platform";
 import { askOpen } from "./ask";
-import { useMenus } from "./menus";
+import { keyboardPutDown } from "./keyboard";
+import { closeMenusFor, useMenus } from "./menus";
 import { presentingNow } from "./presentation";
 import { useSettings } from "./settings";
 import { templateEditorOpen, useTemplateEditor } from "./templateEditor";
@@ -48,6 +49,10 @@ export function visibleRows(): RenderRow[] {
 function ws() {
   return useWindowState.getState();
 }
+
+/** A row is being edited: it holds the focus, and its keyboard is not one he has just put away with its own
+ * hide key (`keyboardPutDown`; never on the Mac). What every mobile route asks before it keeps a caret. */
+export const editLive = (): boolean => ws().focusId !== null && !keyboardPutDown();
 
 function rowIndex(id: string): number {
   return currentRows.findIndex((r) => r.kind === "node" && r.nodeId === id);
@@ -256,17 +261,18 @@ export async function deleteAndFocusPrev(nodeId: string) {
 /** ⌘4 on the row being edited: it becomes a divider, which has no editor, so the caret
  * moves to the row below — or, with none, the row above (Ryan, 2026-12-18) — rather than
  * leaving the outline. Only while the caret is still in that row when the kind lands: a
- * click elsewhere in between keeps its own focus. */
+ * click elsewhere in between keeps its own focus. On mobile it has moved by then, to the same row, in the
+ * commit of the store's delta that took the editor away (`keepCaretDrawn`). */
 export async function convertToDivider(nodeId: string) {
   const node = mirror.get(nodeId);
   if (!node || node.kind === "line") return;
   const below = neighborNode(nodeId, 1);
   const above = below ? null : neighborNode(nodeId, -1);
   await api.setKind(nodeId, "line");
+  if (caps.caretSameStep) return;
   const s = ws();
   if (s.focusId !== nodeId) return;
-  if (!caps.caretRehomes) s.clearFocus(); // mobile, until its pass (see the cap)
-  else if (below && mirror.get(below.nodeId)) s.focusNode(below.nodeId, "main", { type: "start" });
+  if (below && mirror.get(below.nodeId)) s.focusNode(below.nodeId, "main", { type: "start" });
   else if (above && mirror.get(above.nodeId)) s.focusNode(above.nodeId, "main", { type: "end" });
   else s.clearFocus();
 }
@@ -584,11 +590,12 @@ export async function pruneIfEmptyOnDefocus(nodeId: string) {
   if (node.kind === "line") return; // a divider is legitimately empty
   // Where the caret goes if the focus went NOWHERE — a click on the outline's blank
   // background or the chrome, never another row or field (Ryan, 2026-12-18: "the cursor
-  // should move up"): the row above, else the row below. Resolved before the row goes.
+  // should move up"): the row above, else the row below. Resolved before the row goes. Not on mobile
+  // (`caps.caretMakes`): there this is a finger putting the keyboard down, and a caret would bring it back.
   const above = neighborNode(nodeId, -1);
   const fallback = above ?? neighborNode(nodeId, 1);
   await api.deleteNode(nodeId);
-  if (caps.caretRehomes && fallback && caretIsNowhere() && rowIndex(fallback.nodeId) >= 0) {
+  if (caps.caretMakes && fallback && caretIsNowhere() && rowIndex(fallback.nodeId) >= 0) {
     ws().focusNode(fallback.nodeId, "main", fallback === above ? { type: "end" } : { type: "start" });
   }
 }
@@ -687,12 +694,12 @@ export async function moveFocused(nodeId: string, offset: -1 | 1) {
 
 /** Zoom into a node — its zoom button, its bullet, ⋯ ▸ Zoom In, ⌘O — and put the caret in it
  * (Ryan, 2026-12-18): where it is (or was last) in that row, else at its end; `caret` names it
- * outright. Mobile keeps its old end, no caret (`caps.caretRehomes`). */
+ * outright. Mobile keeps its old end, no caret (`caps.caretMakes`). */
 export function drillInto(nodeId: string, caret?: CaretIntent) {
   const node = mirror.get(nodeId);
   if (!node || node.kind === "line") return; // a divider is not drillable
   const s = ws();
-  if (!caps.caretRehomes) {
+  if (!caps.caretMakes) {
     s.clearFocus();
     s.drillIn(nodeId);
     return;
@@ -725,7 +732,7 @@ export function navigate(move: () => void) {
   move();
   const s = ws();
   // A live node selection is where the user is; it keeps the keys, and no caret joins it.
-  if (s.drill === from || !caps.caretRehomes || useSelection.getState().isActive()) return;
+  if (s.drill === from || !caps.caretMakes || useSelection.getState().isActive()) return;
   const next = previewRows({});
   const drawn = drawnIds(next);
   const here = s.focusId ?? lastCaret?.id ?? null;
@@ -772,7 +779,7 @@ export function zoomFromRow(nodeId: string) {
 }
 
 /** Whether the caret is in node `id`'s row or anywhere under it (its row's chevron then keeps the
- * caret through the press, and the collapse moves it to `id` — `noteRowsChanged`). */
+ * caret through the press, and the collapse moves it to `id` — `noteRowsChanged`, `keepCaretDrawn`). */
 export function caretInSubtree(id: string): boolean {
   const f = ws().focusId;
   if (f === null) return false;
@@ -989,6 +996,9 @@ export async function pasteNodesBelow(nodeId: string, trees: ClipNode[], opts: {
     if (out.expand.length > 0) ws().expandMany(out.expand);
     return;
   }
+  // Mobile: the delta that replaced the empty row has already moved the caret to its neighbour
+  // (`caretOnDeleted`). Passing through that row is not leaving it, so a blank one is not pruned.
+  if (caps.caretSameStep && out.newNode && !mirror.get(nodeId) && fallback && ws().focusId === fallback.nodeId) ws().setExemptPruneOnce(fallback.nodeId);
   await applyOut(out, { type: "end" });
   if (!out.newNode && !mirror.get(nodeId) && fallback && mirror.get(fallback.nodeId)) {
     ws().focusNode(fallback.nodeId, "main", fallback === above ? { type: "end" } : { type: "start" });
@@ -1087,12 +1097,16 @@ let rehomeFrom: RenderRow[] | null = null;
 /** OutlineView published new rows: if the row being edited is no longer among them — a collapse of
  * a row it is under (its chevron, ⌘⇧E), Hide Completed after it was ticked, a move from another
  * window — the caret moves, a moment later, to where `lostRowTarget` says. Deletes are
- * `caretOnDeleted`'s. Desktop only until the mobile pass (`caps.caretRehomes`). */
+ * `caretOnDeleted`'s. On mobile `keepCaretDrawn` has moved it before these rows were drawn; a row hidden
+ * by something it does not hear ends the edit (`endUndrawnFocus`: its editor and its keyboard are gone). */
 function noteRowsChanged(prev: RenderRow[]) {
-  if (!caps.caretRehomes) return;
   const id = ws().focusId;
   if (id === null || rowIndex(id) >= 0) return;
   if (!prev.some((r) => r.kind === "node" && r.nodeId === id)) return; // never drawn: a focus ahead of its row
+  if (caps.caretSameStep) {
+    endUndrawnFocus(0); // a timer: this runs inside OutlineView's render
+    return;
+  }
   if (rehomeFrom === null) rehomeFrom = prev;
   if (rehomeTimer !== null) return;
   rehomeTimer = setTimeout(() => {
@@ -1101,19 +1115,67 @@ function noteRowsChanged(prev: RenderRow[]) {
     rehomeFrom = null;
     const s = ws();
     if (from === null || s.focusId !== id || rowIndex(id) >= 0 || !mirror.get(id)) return;
-    const t = lostRowTarget(id, from);
+    const t = lostRowTarget(id, from, drawnIds(currentRows));
     if (t) s.focusNode(t.id, "main", t.caret);
     else s.clearFocus();
   }, REHOME_SETTLE_MS);
 }
 
+/** Mobile (`caps.caretSameStep`): called INSIDE the change that may stop drawing the row being edited,
+ * after the state that hides it is set and before React renders it (`installCaretKeeper`'s hooks). The rows
+ * on screen (`currentRows`) are still the old ones and the old editor is still live, so the commit under
+ * way takes the old row away and focuses the new one together, and iOS keeps its input session and the
+ * keyboard. Where: the Mac's own answers — beside a new divider as `convertToDivider`, else
+ * `lostRowTarget`. Deletes are `caretOnDeleted`'s, a zoom or Back `navigate`'s. One flatten a call, only
+ * while a row is edited (0.6 ms at 11,000 rows, 2026-12-23), beside the two a structural change costs. */
+export function keepCaretDrawn(): void {
+  const id = ws().focusId;
+  if (id === null || rowIndex(id) < 0) return; // not on screen yet: a focus ahead of its row
+  const next = previewRows({});
+  const still = next.some((r) => r.kind === "node" && r.nodeId === id);
+  if (still && mirror.get(id)?.kind !== "line") return;
+  const drawn = drawnIds(next);
+  moveLiveCaret(id, still ? besideRule(id, drawn) : lostRowTarget(id, currentRows, drawn));
+}
+
+/** ⌘4's rule (`convertToDivider`): the row below at its start, else the row above at its end. */
+function besideRule(id: string, drawn: ReadonlySet<string>): { id: string; caret: CaretIntent } | null {
+  const below = neighborNode(id, 1);
+  if (below && drawn.has(below.nodeId)) return { id: below.nodeId, caret: { type: "start" } };
+  const above = neighborNode(id, -1);
+  return above && drawn.has(above.nodeId) ? { id: above.nodeId, caret: { type: "end" } } : null;
+}
+
+/** The one place a live caret changes rows on mobile. No row to take it, or a keyboard he has just put away
+ * (`editLive`): the focus is cleared, never left on a row that is gone. A menu opened for that row closes
+ * with it — the Kind menu sends its key to whatever editor is focused, which is another row now. */
+function moveLiveCaret(gone: string, to: { id: string; caret: CaretIntent } | null): void {
+  closeMenusFor(new Set([gone]));
+  if (to === null || !editLive()) ws().clearFocus();
+  else ws().focusNode(to.id, "main", to.caret);
+}
+
+/** How long a focus may name a row not drawn YET: a store answer can outrun its own delta. */
+const FOCUS_AHEAD_MS = 1000;
+let undrawnTimer: ReturnType<typeof setTimeout> | null = null;
+/** Mobile's last resort: a focus whose row is still not drawn after `ms` ends, so `focusId` never keeps
+ * naming a row nobody draws (which raised the keyboard by itself when the row came back). */
+function endUndrawnFocus(ms: number) {
+  if (undrawnTimer !== null) clearTimeout(undrawnTimer);
+  undrawnTimer = setTimeout(() => {
+    undrawnTimer = null;
+    const id = ws().focusId;
+    if (id !== null && rowIndex(id) < 0) ws().clearFocus();
+  }, ms);
+}
+
 /** Where the caret goes when its row `id` (still in the outline) stops being drawn. A row hidden
  * because it, or a row it is under, was completed under Hide Completed: the next row, as ⌘Enter
  * does (Ryan's case 4). Any other hide — a collapse (case 3), a move out of view: its nearest drawn
- * ancestor, the row that was collapsed. Else the row above it, else below. */
-function lostRowTarget(id: string, from: readonly RenderRow[]): { id: string; caret: CaretIntent } | null {
+ * ancestor, the row that was collapsed. Else the row above it, else below. `from` is the rows it was last
+ * drawn in, `drawn` the focusable rows of the view without it. */
+function lostRowTarget(id: string, from: readonly RenderRow[], drawn: ReadonlySet<string>): { id: string; caret: CaretIntent } | null {
   const s = ws();
-  const drawn = drawnIds(currentRows);
   const at = from.findIndex((r) => r.kind === "node" && r.nodeId === id);
   const scan = (dir: -1 | 1): string | null => {
     for (let i = at + dir; at >= 0 && i >= 0 && i < from.length; i += dir) {
@@ -1182,7 +1244,14 @@ export function caretOnDeleted(ids: ReadonlySet<string>, prior?: ReadonlyMap<str
   lastCaret = { id: target, field: "main", offset: caret.type === "at" ? caret.offset : null };
   // A sheet open over it (Clear Completed in Settings) gives the caret back to the neighbour.
   if (resumeTo !== null && ids.has(resumeTo)) resumeTo = target;
-  if (live === null || !caps.caretRehomes) return;
+  if (live === null) return;
+  if (caps.caretSameStep) {
+    // Here and now, before the window state forgets the row: the commit that takes it away focuses its
+    // neighbour, and a gesture that awaited this delete finds the caret there. A paste over an empty row
+    // moves it on to the pasted one (`pasteNodesBelow`, which spares a blank neighbour the prune).
+    moveLiveCaret(live, { id: target, caret });
+    return;
+  }
   const to = target;
   const intent = caret;
   // After the window state drops the deleted focus and the outline renders: a gesture that awaited
@@ -1225,15 +1294,18 @@ function asideClosed() {
   if (asideOpen()) return;
   const id = resumeTo;
   resumeTo = null;
-  if (id === null || !caps.caretRehomes) return;
+  if (id === null || !caps.caretMakes) return;
   // After the close's own press and blur have run: a press that closed it ON a row keeps that row.
   setTimeout(() => {
     if (caretIsNowhere()) placeCaretNear(id, lastCaret?.id === id ? lastCaret.field : "main", 1);
   }, 0);
 }
 
-/** App's one install of the caret's keeper for the three sheets' open / close. Returns the
- * uninstall. */
+/** App's one install of the caret's keeper: the three sheets' open / close and, on mobile
+ * (`caps.caretSameStep`), the two places a row can stop being drawn — this window's collapse and Hide
+ * Completed, and the outline's structure. A zoom is not among them: `navigate` and `drillInto` place the
+ * caret themselves in the same run, and a hook would move it first and hand them the wrong row. Returns
+ * the uninstall. */
 export function installCaretKeeper(): () => void {
   let was = asideOpen();
   const check = () => {
@@ -1248,6 +1320,15 @@ export function installCaretKeeper(): () => void {
     useTemplateEditor.subscribe(check),
     subscribeLabelEdit(check),
   ];
+  if (caps.caretSameStep) {
+    un.push(
+      useWindowState.subscribe((s, prev) => {
+        if (s.collapsed !== prev.collapsed || s.hideCompleted !== prev.hideCompleted || s.keepVisible !== prev.keepVisible) keepCaretDrawn();
+        if (s.focusId !== prev.focusId && s.focusId !== null && rowIndex(s.focusId) < 0) endUndrawnFocus(FOCUS_AHEAD_MS);
+      }),
+      subscribeStructure(keepCaretDrawn),
+    );
+  }
   return () => {
     for (const u of un) u();
   };
