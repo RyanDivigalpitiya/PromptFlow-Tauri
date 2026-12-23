@@ -13,6 +13,7 @@ import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
+import { DEFAULT_TRACKER_VIEW } from "../lib/trackerView";
 
 const SCRIPT = join(__dirname, "..", "..", "scripts", "sim-tracker-check.sh");
 /** The committed iPad shots: real PNGs for the `shots` group's self-test to shrink. */
@@ -105,6 +106,11 @@ describe("docs/project-tracker/tracker-gating.json", () => {
     expect(script).toContain(`ALL_GROUPS=(${ALL.join(" ")})`);
     expect(script).toContain(`GROUP_KEYS="${ALL.map((n) => KEY[n]).join(" ")}"`);
     expect(script).toContain(`for g in ${ALL.filter((n) => n !== "shots").join(" ")}; do`);
+  });
+
+  it("isolates against the app's own default tracker view: a field added to it and not here leaves every group after launch INCONCLUSIVE", () => {
+    const m = readFileSync(SCRIPT, "utf8").match(/^DEFAULT_VIEW='(.*)'$/m);
+    expect(m && JSON.parse(m[1])).toEqual(DEFAULT_TRACKER_VIEW);
   });
 });
 
