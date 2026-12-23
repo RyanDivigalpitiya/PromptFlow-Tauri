@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { TrackedProject } from "../lib/tracker";
-import { DEFAULT_TRACKER_VIEW, setFolded, setMarker, setPaneHeight, setPresentHidden, setShowMarker, toggleChevron, type TrackerView } from "../lib/trackerView";
+import { DEFAULT_TRACKER_VIEW, setFolded, setMarker, setPaneHeight, setPresentHidden, setShowMarker, setStageShut, toggleChevron, type TrackerView } from "../lib/trackerView";
 
 // The window state's Project Tracker view (D12, step 3.2): persisted with the window's other state in
 // `pf.win.<label>` and in the `pf.lastWindowState` seed a NEW window inherits, sanitized on load, pruned
@@ -20,6 +20,7 @@ const fullView = (): TrackerView => {
   let v = toggleChevron(DEFAULT_TRACKER_VIEW, apollo, "a3");
   v = toggleChevron(v, apollo, "a2"); // apollo: {a3: true, a2: false}
   v = setFolded(v, "borealis", true);
+  v = setStageShut(v, "sa", true);
   v = setPaneHeight(v, 420);
   v = setPresentHidden(v, "ceres", true);
   v = setShowMarker(v, false);
@@ -67,7 +68,7 @@ describe("the tracker's view in the window state", () => {
   it("restores its own window's view, sanitized: a corrupt part costs only itself, and the rest of the window state is untouched", async () => {
     localStorage.setItem("pf.win.main", JSON.stringify({ ...legacy, tracker: { chevrons: { apollo: { a2: true, a3: 9 } }, folded: "apollo", paneHeight: 380, present: { showMarker: "no", markers: { apollo: "a3", x: 1 } } } }));
     const s = (await load()).getState();
-    expect(s.tracker).toEqual({ chevrons: { apollo: { a2: true } }, folded: [], paneHeight: 380, present: { hidden: [], showMarker: true, autoCollapse: false, markers: { apollo: "a3" } } });
+    expect(s.tracker).toEqual({ chevrons: { apollo: { a2: true } }, folded: [], shutStages: [], paneHeight: 380, present: { hidden: [], showMarker: true, autoCollapse: false, markers: { apollo: "a3" } } });
     expect(s.fontSize).toBe(18);
     localStorage.setItem("pf.win.main", JSON.stringify({ ...legacy, tracker: "garbage" }));
     const t = (await load()).getState();

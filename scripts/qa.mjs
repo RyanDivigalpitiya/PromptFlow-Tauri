@@ -22480,7 +22480,7 @@ const trackerPane = await (async () => {
     await vp.waitForTimeout(350);
     v1.resetStored = (await storedOf(vp)).own?.paneHeight;
     log.v1 = v1;
-    const DEFAULT_VIEW = { chevrons: {}, folded: [], paneHeight: null, present: { hidden: [], showMarker: true, autoCollapse: false, markers: {} } };
+    const DEFAULT_VIEW = { chevrons: {}, folded: [], shutStages: [], paneHeight: null, present: { hidden: [], showMarker: true, autoCollapse: false, markers: {} } };
     checks.push([`29 V1 (3.2, D12): a window starts at the default view (${JSON.stringify(v1.start)}); a pane height set through the window state is drawn (${v1.drawn} px, the outline's rows covering: ${v1.cover}) and persisted to the window's own key and the seed (${v1.stored.own?.paneHeight} / ${v1.stored.seed?.paneHeight}); a window too short for it draws the body less the outline's floor (${v1.short.pane} of ${v1.short.body}) while the stored height stays ${v1.short.view}, and back at 900 it is ${v1.back} again; cleared, the default is back (${v1.reset}, stored ${v1.resetStored})`, same(v1.start, DEFAULT_VIEW) && near(v1.drawn, 450) && v1.cover && v1.stored.own?.paneHeight === 450 && v1.stored.seed?.paneHeight === 450 && near(v1.short.pane, v1.short.body - 216) && v1.short.view === 450 && near(v1.back, 450) && near(v1.reset, 338) && v1.resetStored === null]);
     await vp.close();
 
@@ -22516,7 +22516,7 @@ const trackerPane = await (async () => {
     await wb.waitForTimeout(350);
     v2.after = { a: (await storedOf(wa, "main")).own?.folded ?? null, b: (await storedOf(wb, "w1")).own?.folded ?? null, aState: (await viewOf(wa)).folded };
     log.v2 = v2;
-    const WANT_V2 = { chevrons: { pa: { pap3: true } }, folded: ["pb"], paneHeight: 300, present: { hidden: ["pb"], showMarker: false, autoCollapse: true, markers: { pa: "pap3" } } };
+    const WANT_V2 = { chevrons: { pa: { pap3: true } }, folded: ["pb"], shutStages: [], paneHeight: 300, present: { hidden: ["pb"], showMarker: false, autoCollapse: true, markers: { pa: "pap3" } } };
     checks.push([`29 V2 (3.2, D12): every part of the view — the chevrons clicked, by node id (only the one opened: Apollo's default, its first incomplete phase, is not written), folded projects, the pane's height, Presentation Mode's hidden projects, its two switches and a dragged marker — is persisted to the window's key and the seed (${JSON.stringify(v2.stored.own)}), and a NEW window inherits it all (${JSON.stringify(v2.seeded)}; its pane drawn at ${v2.seededPane} px); the new window's own fold then stays its own (main ${JSON.stringify(v2.after.a)}, w1 ${JSON.stringify(v2.after.b)})`, same(v2.set, WANT_V2) && same(v2.stored.own, WANT_V2) && same(v2.stored.seed, WANT_V2) && same(v2.seeded, WANT_V2) && near(v2.seededPane, 300) && same(v2.after.a, ["pb"]) && same(v2.after.aState, ["pb"]) && same(v2.after.b, ["pb", "pa"])]);
     await wb.close();
 
@@ -22545,7 +22545,7 @@ const trackerPane = await (async () => {
     const cp = await deskPage(PANE_NODES, { persist: { fontSize: 16, tracker: CORRUPT } });
     const v4 = { view: await viewOf(cp), font: await cp.evaluate(async (WS) => (await window.__PF_APP_IMPORT(WS)).useWindowState.getState().fontSize, WS), pane: (await layoutOf(cp)).pane?.h ?? null };
     log.v4 = v4;
-    checks.push([`29 V4 (3.2, D12): a corrupt persisted view (${JSON.stringify(CORRUPT)}) is sanitized on load to ${JSON.stringify(v4.view)} — wrong types back to their defaults, ids that are not strings and chevron states that are not booleans dropped, each id once, the lists of the build before the Phase 3 review (\`expanded\`) read no more — the window's other fields kept (text ${v4.font}), the pane at its default ${v4.pane} px`, same(v4.view, { chevrons: { pa: { pap3: true } }, folded: ["pb"], paneHeight: null, present: { hidden: [], showMarker: true, autoCollapse: false, markers: { pa: "pap2" } } }) && v4.font === 16 && near(v4.pane, 338)]);
+    checks.push([`29 V4 (3.2, D12): a corrupt persisted view (${JSON.stringify(CORRUPT)}) is sanitized on load to ${JSON.stringify(v4.view)} — wrong types back to their defaults, ids that are not strings and chevron states that are not booleans dropped, each id once, the lists of the build before the Phase 3 review (\`expanded\`) read no more — the window's other fields kept (text ${v4.font}), the pane at its default ${v4.pane} px`, same(v4.view, { chevrons: { pa: { pap3: true } }, folded: ["pb"], shutStages: [], paneHeight: null, present: { hidden: [], showMarker: true, autoCollapse: false, markers: { pa: "pap2" } } }) && v4.font === 16 && near(v4.pane, 338)]);
     await cp.close();
 
     // ---- step 3.3: the lanes and the chevrons -----------------------------------------------------
@@ -22719,7 +22719,8 @@ const trackerPane = await (async () => {
           keyToName: r(sname).left - r(key).right,
           nameToRule: r(rule).left - r(sname).right,
           ruleH: r(rule).height,
-          ruleToStageEnd: r(st0).right - r(rule).right,
+          // The line as DRAWN: on the desktop it runs on past the stage's end and the head cuts it (section 37).
+          ruleToStageEnd: r(st0).right - Math.min(r(rule).right, r(shead).right),
           chevGap: r(chev(cells[1])).left - r(chev(cells[0])).right,
           chevH: r(chev(closed)).height,
           closedW: r(chev(closed)).width,
@@ -24840,9 +24841,11 @@ const trackerPane = await (async () => {
             nameLh: px(cs(np.querySelector(".tracker-pname")).lineHeight),
             sheadLh: px(cs(shead).lineHeight),
             sheadLs: px(cs(shead).letterSpacing),
-            ruleMin: px(cs(rule).minWidth),
-            ruleW: rule.getBoundingClientRect().width,
-            ruleMl: px(cs(rule).marginLeft),
+            // The desktop's line (section 37), as drawn: cut at its head's edge, the room it always keeps being
+            // the head's right padding; `ruleMl` past the head's 6 / 15 em gap.
+            ruleMin: px(cs(rule.closest(".tracker-shead")).paddingRight),
+            ruleW: Math.min(rule.getBoundingClientRect().right, rule.closest(".tracker-shead").getBoundingClientRect().right) - rule.getBoundingClientRect().left,
+            ruleMl: rule.getBoundingClientRect().left - rule.closest(".tracker-shead").querySelector(".tracker-sname").getBoundingClientRect().right - px(cs(rule.closest(".tracker-slabel")).columnGap),
             chevPad: sides(chev),
             chevMin: px(cs(chev).minWidth),
             radii: [cs(disc).borderRadius, cs(d2).borderRadius],
@@ -24864,7 +24867,7 @@ const trackerPane = await (async () => {
       // pt.css, in px at 14: `.pf`'s line-height 1.35; the caret's 6 radius; the name's 30 line; the stage head's 20
       // line and 0.01em of its 15 px; the rule's 12 minimum (and its 8 margin); the chevron's 64 minimum; the disc's
       // line-height 1 (of 11 px); two digits' −0.03em of 10 px; the tag's 0.04em and line-height 1 of 8.5 px.
-      const REST = { paneLh: 18.9, caretRadius: 6, nameLh: 30, sheadLh: 20, sheadLs: 0.15, ruleMin: 12, ruleW: 12, ruleMl: 8, chevMin: 64, discLh: 11, d2Ls: -0.3, tagLs: 0.34, tagLh: 8.5 };
+      const REST = { paneLh: 18.9, caretRadius: 6, nameLh: 30, sheadLh: 20, sheadLs: 0.15, ruleMin: 12, ruleW: 12 + 1.46 * 15, ruleMl: 8, chevMin: 64, discLh: 11, d2Ls: -0.3, tagLs: 0.34, tagLh: 8.5 };
       const restMiss = (g) => {
         const k = g.base / 14;
         const miss = Object.entries(REST)
@@ -24938,7 +24941,7 @@ const trackerPane = await (async () => {
       await fontTo(mi, 14);
       log.m1 = m1;
       const m1all = [...Object.values(m1.desk), ...Object.values(m1.ipad)];
-      checks.push([`29 M1 (3.6, D17): the rest of pt.css's values at 1440 × 900, at text 14 and 20 (base ${m1.desk[14].base} / ${m1.desk[20].base} px) — the caret's radius 6 and stroke 1.8, the name's 30 px line, the stage head's 20 px line and 0.01em, the rule at its 12 px minimum (${m1.desk[14].ruleW} / ${m1.desk[20].ruleW}) 8 px after the name, the chevron's own padding 0 18 0 26 and its 64 minimum, round discs in tabular figures on a line of 1, two digits at −0.03em, the under row's 12 px right padding, the tag's 0.04em on a line of 1 trimmed to its cap band (${m1.desk[14].tag[0]} px tall = the cap band ${m1.desk[14].tag[1]} + 4 + 4; ${m1.desk[14].tag[2]} wide = its text ${m1.desk[14].tag[3]} + 4 + 4), the labels' text cursor and the buttons' pointer, no scrollbar drawn on the pane or a lane — each pt.css's px × the em base / 14; and on the iPad page at both sizes the caret a ${m1.ipad[14].caret} / ${m1.ipad[20].caret} px target with its −7 / 14 em margins centred on the head, the handle ${m1.ipad[14].handle.join(" × ")} / ${m1.ipad[20].handle.join(" × ")} centred 22 / 14 em above the line, the grip shown${m1all.some((s) => s.miss.length) ? ` — MISS ${[14, 20].map((s) => `desktop ${s}: ${m1.desk[s].miss.join("; ")} | iPad ${s}: ${m1.ipad[s].miss.join("; ")}`).join(" || ")}` : ""}`, m1all.every((s) => s.miss.length === 0) && m1.desk[14].base === 14 && m1.desk[20].base === 20 && m1.ipad[14].base === 14 && m1.ipad[20].base === 20]);
+      checks.push([`29 M1 (3.6, D17): the rest of pt.css's values at 1440 × 900, at text 14 and 20 (base ${m1.desk[14].base} / ${m1.desk[20].base} px) — the caret's radius 6 and stroke 1.8, the name's 30 px line, the stage head's 20 px line and 0.01em, the rule at its minimum, 12 px and the 1.46 em slot its minus opens in (${m1.desk[14].ruleW} / ${m1.desk[20].ruleW}), 8 px after the name's gap, the chevron's own padding 0 18 0 26 and its 64 minimum, round discs in tabular figures on a line of 1, two digits at −0.03em, the under row's 12 px right padding, the tag's 0.04em on a line of 1 trimmed to its cap band (${m1.desk[14].tag[0]} px tall = the cap band ${m1.desk[14].tag[1]} + 4 + 4; ${m1.desk[14].tag[2]} wide = its text ${m1.desk[14].tag[3]} + 4 + 4), the labels' text cursor and the buttons' pointer, no scrollbar drawn on the pane or a lane — each pt.css's px × the em base / 14; and on the iPad page at both sizes the caret a ${m1.ipad[14].caret} / ${m1.ipad[20].caret} px target with its −7 / 14 em margins centred on the head, the handle ${m1.ipad[14].handle.join(" × ")} / ${m1.ipad[20].handle.join(" × ")} centred 22 / 14 em above the line, the grip shown${m1all.some((s) => s.miss.length) ? ` — MISS ${[14, 20].map((s) => `desktop ${s}: ${m1.desk[s].miss.join("; ")} | iPad ${s}: ${m1.ipad[s].miss.join("; ")}`).join(" || ")}` : ""}`, m1all.every((s) => s.miss.length === 0) && m1.desk[14].base === 14 && m1.desk[20].base === 20 && m1.ipad[14].base === 14 && m1.ipad[20].base === 20]);
 
       // M2: the colours at the larger text size — at rest (every colour T3 reads), hovered and folded — are pt.css's,
       // and the same as at 14.
@@ -27622,7 +27625,7 @@ const trackerLabels = await (async () => {
           return {
             nameStart: [name.left + 2, nmid], nameMid: [name.left + name.width / 2, nmid], nameEnd: [name.right - 2, nmid],
             gap: [(name.right + caret.left) / 2, hmid], caret: [caret.left + caret.width / 2, caret.top + caret.height / 2], beyond: [caret.right + 40, hmid],
-            stageKey: [key.left + key.width / 2, key.top + key.height / 2], stageName: [sname.left + sname.width / 2, sname.top + sname.height / 2], stageRule: [rule.left + rule.width / 2, rule.top + rule.height / 2],
+            stageKey: [key.left + key.width / 2, key.top + key.height / 2], stageName: [sname.left + sname.width / 2, sname.top + sname.height / 2], stageRule: [(rule.left + Math.min(rule.right, q('.tracker-stage[data-stage-id="hs"] .tracker-shead').right)) / 2, rule.top + rule.height / 2],
           };
         });
       const stateNow = async () => ({ st: await stOf(pg), view: await viewOf(pg), open: Object.fromEntries(await Promise.all(["hd", "ha", "hb"].map(async (id) => [id, await isOpen(pg, id)]))) });
@@ -30047,6 +30050,7 @@ const trackerPresent = await (async () => {
     const SEEDED = {
       chevrons: { pa: { pap2: false, pbp1: true }, pc: { pcp0: false, pcp4: true, pcp9: true } },
       folded: ["pb"],
+      shutStages: ["pcs"],
       paneHeight: 300,
       present: { hidden: ["pc"], showMarker: false, autoCollapse: true, markers: { pa: "pbp2" } },
     };
@@ -30706,7 +30710,7 @@ const trackerPresent = await (async () => {
     // view with SHOW CURRENT MARKER off and AUTO-COLLAPSE on draws the switches so.
     const o5 = {};
     {
-      const pg = await deskPage(LAYOUT_NODES, { persist: { tracker: { chevrons: {}, folded: [], paneHeight: null, present: { hidden: [], showMarker: true, autoCollapse: false, markers: { pa: "pap3" } } } } });
+      const pg = await deskPage(LAYOUT_NODES, { persist: { tracker: { chevrons: {}, folded: [], shutStages: [], paneHeight: null, present: { hidden: [], showMarker: true, autoCollapse: false, markers: { pa: "pap3" } } } } });
       await park(pg);
       await clickPlay(pg);
       await restAway(pg);
@@ -30742,7 +30746,7 @@ const trackerPresent = await (async () => {
       o5.offAfter = { before, open: await openCells(pg) };
       o5.cmds = await cmdsSince(pg, mark);
       await pg.close();
-      const lp = await deskPage(LAYOUT_NODES, { persist: { tracker: { chevrons: {}, folded: [], paneHeight: null, present: { hidden: [], showMarker: false, autoCollapse: true, markers: {} } } } });
+      const lp = await deskPage(LAYOUT_NODES, { persist: { tracker: { chevrons: {}, folded: [], shutStages: [], paneHeight: null, present: { hidden: [], showMarker: false, autoCollapse: true, markers: {} } } } });
       await park(lp);
       await clickPlay(lp);
       await restAway(lp);
@@ -32021,7 +32025,7 @@ const trackerPresent = await (async () => {
       ...mockProject("ios", 3072, "SPARC Fleet iOS", [["Alpha", todo(5)], ["Beta", todo(4)], ["V1 Release", todo(3)]]),
       node("mo0", null, 4096, "An outline row", "bulletPoint"),
     ];
-    const MOCK_VIEW = { chevrons: {}, folded: ["fleet"], paneHeight: null, present: { hidden: ["ios"], showMarker: true, autoCollapse: false, markers: {} } };
+    const MOCK_VIEW = { chevrons: {}, folded: ["fleet"], shutStages: [], paneHeight: null, present: { hidden: ["ios"], showMarker: true, autoCollapse: false, markers: {} } };
     const MOCK_NAMES = { nep: "SPARC Neptune", cs: "SPARC Chemical Sensing", fleet: "SPARC Fleet", ios: "SPARC Fleet iOS" };
     /** The scene as drawn: the trigger's words, each project's row and head (its label, the caret's turn and the name's
      * alpha, the fold's height, the iPad's band), the open chevrons, the markers, the block in the stage, the dots. */
@@ -33973,6 +33977,370 @@ const mobileSec = await (async () => {
 })();
 const mobileChecks = mobileSec.checks;
 
+// ---- 37. The tracker's stages: the minus on a stage's line, and its name held in view (Ryan, 2026-12-22) --------
+qaSection("37. The tracker's stages: collapse, and sticky names");
+// The desktop only (`caps.trackerStageCollapse`). The pointer on a stage's line opens a round minus at the line's front
+// as an outline divider's actions open; pressing it closes the stage's phases vertically, takes the line away and turns
+// the minus into a plus, `STAGE: NAME` left on the lane's centre line; a lane scrolled sideways keeps each stage's name
+// at its left edge. The same in Presentation Mode, on the same per-window state; the iPad's head is the plain one.
+const stageFold = await (async () => {
+  const checks = [];
+  const log = {};
+  const pages = [];
+  let ranToEnd = false;
+  try {
+    const WS = "/src/state/windowState.ts";
+    const APP_IMPORT = `window.__PF_APP_IMPORT = (path) => { const hit = performance.getEntriesByType("resource").map((e) => e.name).filter((n) => new URL(n).pathname === path).pop(); return import(hit ?? path); };`;
+    const PERSIST = `if (!localStorage.getItem("pf.win.main")) localStorage.setItem("pf.win.main", ${JSON.stringify(JSON.stringify({ collapsed: [], hideCompleted: false, fontSize: 14, drill: null, focusPaneExpanded: false, focusPaneLayout: "sidebar", focusSidebarWidth: 280, focusTopHeight: "auto" }))});`;
+    const eq = (a, c, tol = 0.6) => typeof a === "number" && typeof c === "number" && Math.abs(a - c) <= tol;
+    const same = (a, c) => JSON.stringify(a) === JSON.stringify(c);
+    const N37 = [];
+    const project = (id, name, pos, stages) => {
+      N37.push(node(id, null, pos, name, "bulletPoint", { trackerRole: "project" }));
+      stages.forEach(([s, phases], si) => {
+        N37.push(node(`${id}s${si}`, id, si * 1024, s, "bulletPoint", { trackerRole: "stage" }));
+        phases.forEach(([t, done], i) => N37.push(node(`${id}s${si}p${i}`, `${id}s${si}`, i * 1024, t, "checkbox", done ? { isCompleted: true, completedAt: T } : {})));
+      });
+    };
+    // sa: three stages — five phases, two; and a name wider than its one chevron. sb: two stages each far wider than the
+    // window, so a collapse of the first leaves the lane room to stay scrolled past it (S9).
+    project("sa", "Stages", 0, [
+      ["Desktop polish", [["Pills", 1], ["Icons", 1], ["Collapsing a stage"], ["Drag"], ["Menus"]]],
+      ["Mobile", [["Caret"], ["Paste"]]],
+      ["A name longer than its phases", [["One"]]],
+    ]);
+    project("sb", "Long", 1024, [["Build", Array.from({ length: 24 }, (_, i) => [`Phase number ${i + 1}`, i < 3])], ["Ship", Array.from({ length: 24 }, (_, i) => [`Step ${i + 1}`])]]);
+    // sc: ONE stage (so no bar in its lane), its name longer than a narrow window's lane.
+    project("sc", "Single", 2048, [["A stage whose name is a good deal longer than a narrow lane can show", Array.from({ length: 24 }, (_, i) => [`Bit ${i + 1}`])]]);
+    N37.push(node("dv", null, -8192, "", "line"), ...Array.from({ length: 4 }, (_, i) => node(`r${i}`, null, -7168 + i * 1024, `Row ${i}`, "bulletPoint")));
+    const pg = await b.newPage({ viewport: { width: 1200, height: 860 }, deviceScaleFactor: 2, colorScheme: "dark" });
+    pages.push(pg);
+    pg.on("pageerror", (e) => errors.push(String(e)));
+    pg.on("console", (m) => {
+      if (m.type() === "error") errors.push(m.text());
+    });
+    await pg.addInitScript(tauriStub, { rev: 1, nodes: N37, canUndo: false, canRedo: false });
+    await pg.addInitScript(APP_IMPORT + PERSIST);
+    const boot = async () => {
+      await pg.waitForSelector(".tracker-stage", { timeout: 15000 });
+      await pg.addStyleTag({ content: `html,body{background:#101014 !important}` });
+      await pg.waitForTimeout(400);
+    };
+    await pg.goto(URL_, { waitUntil: "domcontentloaded" });
+    await boot();
+    const PAST = 420; // past the 280 ms fold
+    const st = (id) => `.tracker-stage[data-stage-id="${id}"]`;
+    const park = async () => {
+      await pg.mouse.move(1190, 850);
+      await pg.waitForTimeout(260);
+    };
+    const viewOf = () => pg.evaluate(async (WS) => (await window.__PF_APP_IMPORT(WS)).useWindowState.getState().tracker, WS);
+    const laneTo = (id, x) =>
+      pg.evaluate(({ id, x }) => new Promise((r) => {
+        document.querySelector(`.tracker-project[data-project-id="${id}"] .tracker-lane`).scrollLeft = x;
+        requestAnimationFrame(() => requestAnimationFrame(r));
+      }), { id, x });
+    /** Everything a stage draws, in px: the LINE is what its head's clip leaves of it. */
+    const read = (id) =>
+      pg.evaluate((id) => {
+        const s = document.querySelector(`.tracker-stage[data-stage-id="${id}"]`);
+        const r = (el) => el.getBoundingClientRect();
+        const q = (sel) => s.querySelector(sel);
+        const head = r(q(".tracker-shead")), rule = r(q(".tracker-srule")), tog = r(q(".tracker-stoggle")), key = r(q(".tracker-skey")), name = r(q(".tracker-sname")), stage = r(s), drawer = r(q(".tracker-sdrawer"));
+        const lane = r(s.closest(".tracker-lane")), bar = s.closest(".tracker-lane").querySelector(".tracker-sbar"), b = bar ? r(bar) : null;
+        const next = s.nextElementSibling?.nextElementSibling;
+        const cx = tog.left + tog.width / 2, cy = tog.top + tog.height / 2;
+        const lineEnd = Math.min(rule.right, head.right);
+        const turn = (sel) => { const m = new DOMMatrix(getComputedStyle(q(sel)).transform); return Math.round((Math.atan2(m.b, m.a) * 180) / Math.PI); };
+        return {
+          stage: [stage.left, stage.top, stage.width, stage.height], headMid: head.top + head.height / 2, headTop: head.top,
+          key: key.left, nameR: name.right, slot: r(q(".tracker-sact")).width, line: [rule.left, lineEnd, Math.max(0, lineEnd - rule.left)],
+          tog: [tog.left, tog.top, tog.width, tog.height], togHit: !!document.elementFromPoint(cx, cy)?.closest(".tracker-stoggle") && document.elementFromPoint(cx, cy).closest(".tracker-stage") === s,
+          fade: Number(getComputedStyle(q(".tracker-sactclip")).opacity), drawer: [drawer.width, drawer.height], drawerFade: Number(getComputedStyle(q(".tracker-sdrawer")).opacity), inert: q(".tracker-sdrawer").inert,
+          // Past the stage's end, level with the line: nothing of this stage's to hit (the head really clips it).
+          past: s.contains(document.elementFromPoint(stage.right + 6, head.top + head.height / 2)),
+          turns: [turn(".tracker-stoggle-flat"), turn(".tracker-stoggle-turn")], label: q(".tracker-stoggle").getAttribute("aria-label"), expanded: q(".tracker-stoggle").getAttribute("aria-expanded"),
+          barMid: b ? b.top + b.height / 2 : null, chevMid: (() => { const c = s.closest(".tracker-lane").querySelector(".tracker-stage:not(.tracker-stageshut) .tracker-chev"); return c ? r(c).top + r(c).height / 2 : null; })(),
+          next: next ? r(next).left : null, lane: [lane.left, lane.right, lane.height], scroll: s.closest(".tracker-lane").scrollLeft,
+        };
+      }, id);
+    /** `read`'s moving parts, every frame for `ms`, while `act` runs. */
+    const film = async (id, ms, act) => {
+      const run = pg.evaluate(({ id, ms }) => new Promise((res) => {
+        const s = document.querySelector(`.tracker-stage[data-stage-id="${id}"]`);
+        const r = (sel) => s.querySelector(sel).getBoundingClientRect();
+        const t0 = performance.now();
+        const out = [];
+        const f = () => {
+          const m = new DOMMatrix(getComputedStyle(s.querySelector(".tracker-stoggle-turn")).transform);
+          const head = r(".tracker-shead"), rule = r(".tracker-srule"), next = s.nextElementSibling?.nextElementSibling;
+          out.push({ t: performance.now() - t0, slot: r(".tracker-sact").width, fade: Number(getComputedStyle(s.querySelector(".tracker-sactclip")).opacity), headTop: head.top, drawerH: r(".tracker-sdrawer").height, stageW: s.getBoundingClientRect().width, line: Math.max(0, Math.min(rule.right, head.right) - rule.left), next: next ? next.getBoundingClientRect().left : 0, turn: (Math.atan2(m.b, m.a) * 180) / Math.PI, off: r(".tracker-skey").left - s.closest(".tracker-lane").getBoundingClientRect().left });
+          // Asked for from outside the frame, so it runs after the app's own frame callbacks: what is painted.
+          if (performance.now() - t0 < ms) setTimeout(() => requestAnimationFrame(f));
+          else res(out);
+        };
+        f();
+      }), { id, ms });
+      await act();
+      return run;
+    };
+    const between = (xs, a, z) => xs.some((v) => v > Math.min(a, z) + 0.05 * Math.abs(z - a) && v < Math.max(a, z) - 0.05 * Math.abs(z - a));
+    const oneWay = (xs, dir) => xs.every((v, i) => i === 0 || dir * (v - xs[i - 1]) >= -0.6);
+    const overLine = async (id) => {
+      const g = await read(id);
+      await pg.mouse.move(Math.min(g.line[1], g.lane[1]) - 4, g.headMid);
+    };
+    const pressToggle = async (id) => {
+      const g = await read(id);
+      await pg.mouse.move(g.tog[0] + g.tog[2] / 2, g.tog[1] + g.tog[3] / 2);
+      await pg.mouse.down();
+      await pg.mouse.up();
+    };
+
+    // S1: at rest the head is the plain one, and there is no button to press.
+    await park();
+    const rest = { sa0: await read("sas0"), sa1: await read("sas1"), sa2: await read("sas2") };
+    log.rest = rest.sa0;
+    checks.push([`37 S1: at rest a stage draws only its name and its line — the minus's slot 0 wide and transparent, not to be pressed where it will open, the line 14 px after the name and ending 14 short of the stage's end (${rest.sa0.line[0] - rest.sa0.nameR} / ${rest.sa0.stage[0] + rest.sa0.stage[2] - rest.sa0.line[1]}), really cut there: nothing of it past the end`,
+      Object.values(rest).every((g) => g.slot === 0 && g.fade === 0 && !g.togHit && eq(g.line[0] - g.nameR, 14) && eq(g.stage[0] + g.stage[2] - g.line[1], 14) && g.line[2] > 20 && g.expanded === "true" && !g.inert && !g.past && same(g.turns, [0, 0]))]);
+
+    // S2: the pointer on the line opens the slot, as the outline divider's; nothing else moves.
+    const dividerClock = await pg.evaluate(() => {
+      const c = (el) => { const s = getComputedStyle(el); return [s.transitionProperty, s.transitionDuration, s.transitionTimingFunction]; };
+      const row = document.querySelector(".line-content");
+      return { grid: c(row.querySelector(".line-actions")), fade: c(row.querySelector(".row-actions")), sGrid: c(document.querySelector(".tracker-sact")), sFade: c(document.querySelector(".tracker-sactclip")) };
+    });
+    const f2 = await film("sas0", 330, () => overLine("sas0"));
+    const hov = await read("sas0");
+    const f2n = await film("sas2", 330, () => overLine("sas2"));
+    const hov2 = await read("sas2");
+    log.s2 = { clock: dividerClock, slot: f2.map((s) => Math.round(s.slot * 10) / 10), hov, narrow: [rest.sa2.stage[2], hov2.stage[2]] };
+    checks.push([`37 S2: the pointer on the line opens a round minus at the line's front on the outline divider's own reveal — the same properties, durations and curve (${dividerClock.sGrid.join(" ")}; ${dividerClock.sFade.join(" ")}), 0 → ${hov.slot} px in steps — the line giving way from its left end only (it starts ${hov.line[0] - rest.sa0.line[0]} px later and ends where it did)`,
+      same(dividerClock.grid, dividerClock.sGrid) && same(dividerClock.fade, dividerClock.sFade) && between(f2.map((s) => s.slot), 0, hov.slot) && oneWay(f2.map((s) => s.slot), 1) && hov.fade === 1 && hov.togHit && eq(hov.tog[2], hov.tog[3], 0.05) && eq(hov.tog[0], rest.sa0.line[0]) && eq(hov.line[0] - rest.sa0.line[0], hov.slot) && eq(hov.line[1], rest.sa0.line[1]) && eq(hov.tog[1] + hov.tog[3] / 2, hov.headMid)]);
+    checks.push([`37 S2b: the reveal moves nothing else, in any frame — the stage and the next one stay put, on a stage wider than its name and on one its name is wider than (${rest.sa2.stage[2]} → ${hov2.stage[2]} px)`,
+      f2.every((s) => eq(s.stageW, rest.sa0.stage[2], 0.1) && eq(s.next, rest.sa0.next, 0.1) && eq(s.headTop, rest.sa0.headTop, 0.1)) && f2n.every((s) => eq(s.stageW, rest.sa2.stage[2], 0.1)) && hov2.togHit && hov2.line[2] >= 11]);
+    const pad = await pg.evaluate((s) => { const c = getComputedStyle(document.querySelector(`${s} .tracker-stoggle`)); return [c.paddingTop, c.paddingRight, c.paddingBottom, c.paddingLeft, c.cursor]; }, st("sas0"));
+    checks.push([`37 S2c: the button's padding is one value on all four sides (${pad.slice(0, 4).join(" ")}) and it takes the hand cursor`, new Set(pad.slice(0, 4)).size === 1 && parseFloat(pad[0]) > 2 && pad[4] === "pointer"]);
+    // Neither the name nor a chevron opens it, and leaving closes it.
+    await pg.mouse.move((rest.sa0.key + rest.sa0.nameR) / 2, rest.sa0.headMid);
+    await pg.waitForTimeout(260);
+    const onName = (await read("sas0")).slot;
+    await pg.mouse.move(rest.sa0.stage[0] + 200, rest.sa0.headMid + 49);
+    await pg.waitForTimeout(260);
+    const onChev = (await read("sas0")).slot;
+    checks.push([`37 S2d: only the line opens it — the pointer on the name (${onName}) or a chevron (${onChev}) leaves it shut, and leaving the line closes it`, onName === 0 && onChev === 0]);
+
+    // S3: the press. The caret stays in the outline; only the window's view is written.
+    await pg.locator('.node-row[data-node-id="r1"] .node-text-wrap').click();
+    await pg.waitForTimeout(150);
+    const calls = () => pg.evaluate(() => (window.__PF_QA_CALLS ?? []).length);
+    const focusOf = () => pg.evaluate(() => document.activeElement?.closest?.(".node-row")?.dataset.nodeId ?? null);
+    const before = { calls: await calls(), focus: await focusOf() };
+    await overLine("sas0");
+    await pg.waitForTimeout(260);
+    const f3 = await film("sas0", PAST, () => pressToggle("sas0"));
+    const shut = await read("sas0");
+    const after = { calls: await calls(), focus: await focusOf(), view: await viewOf() };
+    log.s3 = { shut, f: f3.map((s) => [Math.round(s.t), Math.round(s.drawerH), Math.round(s.stageW), Math.round(s.headTop), Math.round(s.line), Math.round(s.turn)].join("/")) };
+    checks.push([`37 S3: pressed, the phases close vertically to nothing (${rest.sa0.drawer[1]} → ${shut.drawer[1]} px, faded, out of reach), the line goes (${shut.line[2]} px) and the stage narrows to its name and button, the next stage closing up (${rest.sa0.next} → ${shut.next}), each one way through frames in between`,
+      shut.drawer[1] === 0 && shut.drawerFade === 0 && shut.inert && shut.line[2] === 0 && eq(shut.stage[2], shut.tog[0] + shut.tog[2] - shut.key) && shut.next < rest.sa0.next - 200 &&
+      between(f3.map((s) => s.drawerH), rest.sa0.drawer[1], 0) && oneWay(f3.map((s) => s.drawerH), -1) && between(f3.map((s) => s.stageW), rest.sa0.stage[2], shut.stage[2]) && oneWay(f3.map((s) => s.stageW), -1) && between(f3.map((s) => s.line), hov.line[2], 0) && oneWay(f3.map((s) => s.line), -1)]);
+    checks.push([`37 S3b: STAGE: NAME comes to rest vertically centred, on the line the bars between stages and the other stages' chevrons are centred on (${shut.headMid} / ${shut.barMid} / ${shut.chevMid}), one way down`,
+      eq(shut.headMid, shut.barMid) && eq(shut.headMid, shut.chevMid) && eq(shut.tog[1] + shut.tog[3] / 2, shut.headMid) && between(f3.map((s) => s.headTop), rest.sa0.headTop, shut.headTop) && oneWay(f3.map((s) => s.headTop), 1)]);
+    const spin = f3.map((s) => s.turn);
+    checks.push([`37 S3c: the minus turns into a plus — one bar a quarter turn, the other a half (${shut.turns}), seen part way (${spin.filter((v) => v > 5 && v < 85).length} frames) — and stays shown with the pointer gone`,
+      same(shut.turns.map(Math.abs), [180, 90]) && between(spin, 0, 90) && oneWay(spin, 1) && (await (async () => { await park(); const g = await read("sas0"); return g.fade === 1 && g.togHit && g.slot > 10; })())]);
+    checks.push([`37 S3d: it writes only this window's view (${JSON.stringify(after.view.shutStages)}): no store command, no chevron or fold touched, the outline's caret kept (${after.focus}); the button then reads "${shut.label}"`,
+      same(after.view.shutStages, ["sas0"]) && same(after.view.chevrons, {}) && same(after.view.folded, []) && after.calls === before.calls && before.focus === "r1" && after.focus === "r1" && hov.label === "Collapse stage Desktop polish" && shut.label === "Expand stage Desktop polish" && shut.expanded === "false"]);
+
+    // S4: persisted — a reload draws it collapsed, with no animation to get there.
+    await pg.waitForTimeout(350);
+    await pg.reload({ waitUntil: "domcontentloaded" });
+    await boot();
+    const back = await read("sas0");
+    checks.push([`37 S4: a relaunch keeps it collapsed (${back.stage[2]} wide, the plus showing)`, back.drawer[1] === 0 && eq(back.stage[2], shut.stage[2]) && eq(back.headMid, back.barMid) && back.togHit && same(back.turns.map(Math.abs), [180, 90])]);
+
+    // S5: at larger text the centring holds; every stage collapsed, the lane is one line; opened, all as before.
+    const at = {};
+    for (const size of [20, 14]) {
+      await pg.evaluate(async ({ size, WS }) => (await window.__PF_APP_IMPORT(WS)).useWindowState.getState().setFont(size), { size, WS });
+      await pg.waitForTimeout(PAST);
+      at[size] = await read("sas0");
+    }
+    checks.push([`37 S5: it is centred at text 20 as at 14 (${at[20].headMid} / ${at[20].barMid}; ${at[14].headMid} / ${at[14].barMid})`, [20, 14].every((s) => eq(at[s].headMid, at[s].barMid) && eq(at[s].headMid, at[s].chevMid)) && at[20].tog[2] > at[14].tog[2] + 3]);
+    // The text size steps at once, the collapsed stage and the bars with it: only a collapse is animated.
+    const stepped = await pg.evaluate(async ({ WS }) => {
+      const read = () => [...document.querySelectorAll('.tracker-project[data-project-id="sa"] .tracker-shead, .tracker-project[data-project-id="sa"] .tracker-sdiv, .tracker-project[data-project-id="sa"] .tracker-sline')].map((e) => { const r = e.getBoundingClientRect(); return [r.top, r.left, r.width, r.height].map((v) => Math.round(v * 10) / 10); });
+      const ws = (await window.__PF_APP_IMPORT(WS)).useWindowState.getState();
+      const frame = () => new Promise((r) => requestAnimationFrame(() => setTimeout(r)));
+      ws.setFont(24);
+      await frame(); await frame(); await frame();
+      const soon = read();
+      await new Promise((r) => setTimeout(r, 500));
+      const late = read();
+      ws.setFont(14);
+      await new Promise((r) => setTimeout(r, 500));
+      return { soon, late, moved: JSON.stringify(late) !== JSON.stringify(read()) };
+    }, { WS });
+    log.stepped = stepped;
+    checks.push([`37 S5b: a change of text size animates nothing — three frames after it every stage head, line and bar is where it stays (${stepped.soon.length} boxes)`, stepped.moved && same(stepped.soon, stepped.late)]);
+    for (const id of ["sas1", "sas2"]) {
+      await overLine(id);
+      await pg.waitForTimeout(260);
+      await pressToggle(id);
+      await pg.waitForTimeout(PAST);
+    }
+    const all = [await read("sas0"), await read("sas1"), await read("sas2")];
+    log.all = all.map((g) => [g.headMid, g.barMid, g.lane[2]]);
+    checks.push([`37 S6: every stage of a project collapsed, its lane closes to one line (${rest.sa0.lane[2]} → ${all[0].lane[2]} px: 6 above and 30), every name and bar on the one centre line (${all.map((g) => g.headMid).join(" / ")}, bars ${all[0].barMid})`,
+      eq(all[0].lane[2], 36) && all.every((g) => eq(g.headMid, all[0].barMid) && g.drawer[1] === 0 && g.line[2] === 0)]);
+    for (const id of ["sas2", "sas1", "sas0"]) {
+      await pressToggle(id);
+      await pg.waitForTimeout(PAST);
+    }
+    await park();
+    const again = { sa0: await read("sas0"), sa1: await read("sas1"), sa2: await read("sas2") };
+    checks.push(["37 S7: opened again — by the plus — every stage is exactly as it was, minus, line, phases and place", same(again, rest) && same((await viewOf()).shutStages, [])]);
+
+    // S6b: a lane of one stage — it has no bar to set its height — closes to the same line.
+    await pg.evaluate((s) => document.querySelector(`${s} .tracker-stoggle`).click(), st("scs0"));
+    await pg.waitForTimeout(PAST);
+    const one = await read("scs0");
+    await pg.evaluate((s) => document.querySelector(`${s} .tracker-stoggle`).click(), st("scs0"));
+    await pg.waitForTimeout(PAST);
+    checks.push([`37 S6b: a project of one stage, collapsed, closes its lane to the same one line (${one.lane[2]} px), the name in the middle of it`, eq(one.lane[2], 36) && one.barMid === null && eq(one.headMid, one.stage[1] + 15)]);
+
+    // S7b: a double-click on the plus opens the stage and nothing else: its second click falls on a chevron coming up there.
+    await overLine("sas0");
+    await pg.waitForTimeout(260);
+    await pressToggle("sas0");
+    await pg.waitForTimeout(PAST);
+    const plus = (await read("sas0")).tog;
+    await pg.mouse.click(plus[0] + plus[2] / 2, plus[1] + plus[3] / 2, { clickCount: 1 });
+    await pg.waitForTimeout(150);
+    const under = await pg.evaluate(([x, y]) => !!document.elementFromPoint(x, y)?.closest(".tracker-chev"), [plus[0] + plus[2] / 2, plus[1] + plus[3] / 2]);
+    await pg.mouse.down({ clickCount: 2 });
+    await pg.mouse.up({ clickCount: 2 });
+    await pg.waitForTimeout(PAST);
+    const dbl = await viewOf();
+    const editing = await pg.evaluate(() => document.querySelectorAll(".tracker-editing").length);
+    await pg.mouse.click(plus[0] + plus[2] / 2, plus[1] + plus[3] / 2);
+    await pg.waitForTimeout(PAST);
+    const later = await viewOf();
+    checks.push([`37 S7b: a double-click on the plus opens the stage and presses no chevron, though one is under the pointer by the second click (${under}); a click there once it is open does (${JSON.stringify(later.chevrons)})`,
+      under && same(dbl.shutStages, []) && same(dbl.chevrons, {}) && editing === 0 && (Object.keys(later.chevrons).length === 1 || (await pg.evaluate(() => document.querySelectorAll(".tracker-editing").length)) === 1)]);
+    await pg.evaluate(async (WS) => {
+      document.activeElement?.blur?.();
+      (await window.__PF_APP_IMPORT(WS)).useWindowState.getState().updateTracker((v) => ({ ...v, chevrons: {} }));
+    }, WS);
+    await pg.waitForTimeout(PAST);
+
+    // S8: the name sticks while the lane scrolls, the line always after it, until the stage's own end pushes it off.
+    const sb0 = await read("sbs0");
+    const stuck = [];
+    for (const x of [0, 7, 300, 700]) {
+      await laneTo("sb", x);
+      stuck.push({ x, ...(await read("sbs0")) });
+    }
+    log.stuck = stuck.map((g) => [g.x, g.scroll, g.key - g.lane[0], g.line[0] - g.nameR]);
+    checks.push([`37 S8: a long stage's name stays at the lane's left edge while the lane scrolls (${stuck.map((g) => `${g.scroll}: ${Math.round((g.key - g.lane[0]) * 10) / 10}`).join(", ")}), its line starting 14 px after it all the while — never behind it — and still ending with the stage`,
+      stuck.every((g) => g.scroll === g.x && eq(g.key, g.lane[0]) && eq(g.line[0] - g.nameR, 14) && eq(g.stage[0], sb0.stage[0] - g.x) && eq(g.line[1], Math.min(g.stage[0] + g.stage[2] - 14, g.line[0] + 1200)))]);
+    // Narrow the window so the stage's end can reach the name.
+    await pg.setViewportSize({ width: 420, height: 860 });
+    await pg.waitForTimeout(300);
+    const end = sb0.stage[2] - 90; // the stage's last 90 px left in the lane
+    await laneTo("sb", end);
+    const pushed = await read("sbs0");
+    const nextUp = await read("sbs1");
+    checks.push([`37 S8b: the stage's own end pushes the name off (${Math.round(pushed.key - pushed.lane[0])} px) instead of letting it ride into the next stage, whose name follows it in (${Math.round(nextUp.key - nextUp.lane[0])} px)`,
+      eq(pushed.scroll, end, 1) && pushed.key < pushed.lane[0] - 20 && pushed.nameR < pushed.stage[0] + pushed.stage[2] && nextUp.key > pushed.stage[0] + pushed.stage[2]]);
+    // S8c: a name wider than the lane sticks by its END: scrolling brings in the rest of it and the minus, and holds them.
+    await pg.evaluate(() => document.querySelector('.tracker-project[data-project-id="sc"]').scrollIntoView({ block: "center" }));
+    const wide = [];
+    for (const x of [0, 60, 400, 900]) {
+      await laneTo("sc", x);
+      wide.push(await read("scs0"));
+    }
+    await overLine("scs0");
+    await pg.waitForTimeout(260);
+    const wideHov = await read("scs0");
+    log.wide = wide.map((g) => [g.scroll, g.key - g.lane[0], g.nameR, g.lane[1]]);
+    checks.push([`37 S8c: a name wider than the lane (${Math.round(wide[0].nameR - wide[0].key)} px in ${Math.round(wide[0].lane[1] - wide[0].lane[0])}) scrolls until its end is in view, then holds there (its end at ${wide.map((g) => Math.round(g.nameR)).join(", ")} of ${Math.round(wide[0].lane[1])}), the minus beside it to be pressed`,
+      wide[0].nameR > wide[0].lane[1] && eq(wide[0].key, wide[0].lane[0]) && eq(wide[1].key, wide[0].key - 60) && [wide[2], wide[3]].every((g) => g.nameR < g.lane[1] - 30 && eq(g.nameR, wide[2].nameR)) && wideHov.togHit]);
+    await laneTo("sc", 0);
+    await pg.evaluate(() => (document.querySelector(".tracker-pane").scrollTop = 0));
+    await pg.setViewportSize({ width: 1200, height: 860 });
+    await pg.waitForTimeout(300);
+    // S9: stuck, the minus still opens and works, and the name holds the edge while the stage closes under it.
+    await laneTo("sb", 700);
+    await overLine("sbs0");
+    await pg.waitForTimeout(260);
+    const stuckHov = await read("sbs0");
+    const f9 = await film("sbs0", PAST, () => pressToggle("sbs0"));
+    const stuckShut = await read("sbs0");
+    log.s9 = f9.map((s) => Math.round(s.off * 10) / 10);
+    checks.push([`37 S9: scrolled to the middle of a stage, its minus opens beside the stuck name and collapses it with the name at the lane's edge in every frame (furthest ${Math.min(...f9.map((s) => s.off)).toFixed(1)} px), so the plus just made is still in view`,
+      stuckHov.togHit && eq(stuckHov.key, stuckHov.lane[0]) && f9.every((s) => s.off >= -1.1 && s.off <= 0.6) && stuckShut.togHit && eq(stuckShut.key, stuckShut.lane[0]) && eq(stuckShut.stage[0], stuckShut.lane[0])]);
+
+    // S10: Presentation Mode shows the same stages, collapses them the same way, and a marker drag skips a collapsed one.
+    await pg.evaluate(async () => (await window.__PF_APP_IMPORT("/src/state/presentation.ts")).enterPresentation());
+    await pg.waitForTimeout(500);
+    const pShut = await read("sbs0");
+    await overLine("sas1");
+    await pg.waitForTimeout(260);
+    const pHov = await read("sas1");
+    await pressToggle("sas1");
+    await pg.waitForTimeout(PAST);
+    const pDone = await read("sas1");
+    checks.push([`37 S10: in Presentation Mode the stage collapsed before is still collapsed, and another opens its minus and collapses just the same, centred (${pDone.headMid} / ${pDone.barMid})`,
+      pShut.drawer[1] === 0 && eq(pShut.headMid, pShut.barMid) && pHov.togHit && pDone.drawer[1] === 0 && pDone.line[2] === 0 && eq(pDone.headMid, pDone.barMid) && same((await viewOf()).shutStages, ["sbs0", "sas1"])]);
+    const m = await pg.locator('.tracker-cell[data-phase-id="sas0p2"] .tracker-marker').boundingBox();
+    const over = await read("sas1");
+    await pg.mouse.move(m.x + m.width / 2, m.y + 14);
+    await pg.mouse.down();
+    await pg.mouse.move(over.key + 30, m.y + 14, { steps: 4 });
+    const during = await pg.evaluate(() => [...document.querySelectorAll('.tracker-project[data-project-id="sa"] .tracker-mark')].map((c) => c.dataset.phaseId));
+    await pg.mouse.up();
+    checks.push([`37 S10b: the current marker, dragged over a collapsed stage, stays under a chevron that is drawn (${during})`, during.length === 1 && during[0] === "sas0p4"]);
+    await pg.evaluate(async () => (await window.__PF_APP_IMPORT("/src/state/presentation.ts")).leavePresentation(false));
+    await pg.waitForTimeout(300);
+    checks.push(["37 S10c: and docked again it is as Presentation Mode left it", (await read("sas1")).drawer[1] === 0 && (await read("sbs0")).drawer[1] === 0]);
+
+    // S10d: Presentation Mode left in the middle of a collapse: the docked lane still gets its own scroll place back.
+    await pg.evaluate((s) => document.querySelector(`${s} .tracker-stoggle`).click(), st("sbs0"));
+    await pg.waitForTimeout(PAST);
+    await laneTo("sb", 500);
+    await pg.evaluate(async () => (await window.__PF_APP_IMPORT("/src/state/presentation.ts")).enterPresentation());
+    await pg.waitForTimeout(400);
+    await pg.evaluate(async (s) => {
+      const P = await window.__PF_APP_IMPORT("/src/state/presentation.ts");
+      document.querySelector(`${s} .tracker-stoggle`).click();
+      await new Promise((r) => setTimeout(r, 60));
+      P.leavePresentation(false);
+    }, st("sbs0"));
+    await pg.waitForTimeout(600);
+    const left = await read("sbs0");
+    checks.push([`37 S10d: Presentation Mode left mid-collapse puts the docked lane back where it was scrolled (${left.scroll} of 500)`, left.drawer[1] === 0 && left.scroll === 500]);
+
+    // S11: the iPad is as it was ("hold off on mobile work"): the plain head, no button, nothing sticky.
+    const pad37 = await shellPage({ rev: 1, nodes: N37, canUndo: false, canRedo: false }, { width: 1366, height: 1024 });
+    pages.push(pad37);
+    await pad37.waitForSelector(".tracker-stage");
+    const ipad = await pad37.evaluate(() => {
+      const s = document.querySelector(".tracker-stage");
+      return { kids: [...s.children].map((c) => c.className), head: [...s.querySelector(".tracker-shead").children].map((c) => c.className.split(" ")[0]), toggles: document.querySelectorAll(".tracker-stoggle, .tracker-slabel, .tracker-sdrawer").length, bar: ["transitionProperty", "transitionDuration", "marginTop", "height"].map((k) => getComputedStyle(document.querySelector(".tracker-sdiv"))[k]) };
+    });
+    checks.push([`37 S11: the iPad's stage head is untouched — ${ipad.head.join(", ")} over ${ipad.kids[1]}, no button (${ipad.toggles}), and the bar between stages animates nothing (${ipad.bar.join(" ")})`, same(ipad, { kids: ["tracker-shead", "tracker-chevs"], head: ["tracker-skey", "tracker-sname", "tracker-srule"], toggles: 0, bar: ["all", "0s", "28px", "62px"] })]);
+    ranToEnd = true;
+  } catch (err) {
+    log.aborted = String(err?.stack ?? err).slice(0, 600);
+  }
+  for (const p of pages) await p.close().catch(() => {});
+  checks.push([`37: every step of the section ran to its end${log.aborted ? ` (aborted: ${log.aborted})` : ""}`, ranToEnd]);
+  return { checks, log };
+})();
+const stageFoldChecks = stageFold.checks;
+
 // ---- Report ------------------------------------------------------------------
 qaSection('Report');
 const eq = (a, b, tol = 0.6) => Math.abs(a - b) <= tol;
@@ -34249,6 +34617,7 @@ const checks = [
   ...caretChecks,
   ...navChecks,
   ...mobileChecks,
+  ...stageFoldChecks,
   ["no page errors" + (errors.length ? `: ${JSON.stringify(errors.slice(0, 3))}` : ""), errors.length === 0],
 ];
 console.log("\nrest    :", JSON.stringify(rest));
@@ -34326,6 +34695,7 @@ console.log("chips   :", JSON.stringify(chipsSec.log));
 console.log("caret   :", JSON.stringify(caretSec.log));
 console.log("nav     :", JSON.stringify(navSec.log));
 console.log("mobile  :", JSON.stringify(mobileSec.log));
+console.log("stages  :", JSON.stringify(stageFold.log));
 if (errors.length) console.log("errors  :", errors.slice(0, 5));
 console.log();
 let failed = 0;

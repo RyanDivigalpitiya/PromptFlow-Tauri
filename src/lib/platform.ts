@@ -259,6 +259,10 @@ export const caps: Readonly<{
    * chips alone on a wide page (`trackerChipsWhenWide`). Where the pane itself shows is narrower: on the iPad only in a regular-width window
    * (D9), decided at the pane. */
   projectTracker: boolean;
+  /** A stage's line carries the minus that collapses the stage, and a stage's name stays in view while its
+   * lane scrolls sideways (Ryan, 2026-12-22; `StageHead` in ProjectTracker.tsx). The desktop only, his
+   * words: "hold off on mobile work" — the iPad keeps the plain head, its DOM unchanged. */
+  trackerStageCollapse: boolean;
   /** The outliner's PROJECT / STAGE n / PHASE n chips ALONE, on a phone page in the regular width class
    * (Ryan, 2026-12-19: the iPhone Duo unfolded and held wide, 867 px): every other phone page is too
    * narrow to spend the width, and the rest of the tracker's UI stays off the phone (D20). This says
@@ -320,6 +324,7 @@ export const caps: Readonly<{
   outlineAnchor: mobile && idiom === "phone",
   caretFollowSettles: mobile,
   projectTracker: idiom !== "phone",
+  trackerStageCollapse: !mobile,
   trackerChipsWhenWide: mobile && idiom === "phone",
   caretRehomes: !mobile,
 });

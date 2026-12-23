@@ -316,9 +316,9 @@ describe("leaving by itself (D9)", () => {
 
 describe("a round trip changes no view state (D12, step 5.9)", () => {
   it("entering and leaving — by Play, by Esc and by itself — write only the outline's focus in the window state, never its tracker view", () => {
-    // Every part of D12's view set away from its default: clicked chevrons, a fold, a height, a hidden project,
+    // Every part of D12's view set away from its default: clicked chevrons, a fold, a collapsed stage, a height, a hidden project,
     // both switches flipped and a dragged marker.
-    const view = { chevrons: { pa: { a1: false, a2: true } }, folded: ["pb"], paneHeight: 260, present: { hidden: ["pc"], showMarker: false, autoCollapse: true, markers: { pa: "a2" } } };
+    const view = { chevrons: { pa: { a1: false, a2: true } }, folded: ["pb"], shutStages: ["sb"], paneHeight: 260, present: { hidden: ["pc"], showMarker: false, autoCollapse: true, markers: { pa: "a2" } } };
     useWindowState.setState({ tracker: view });
     const json = JSON.stringify(view);
     editRow("r1");

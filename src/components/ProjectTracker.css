@@ -34,6 +34,8 @@
   --tracker-chev-done-hover: color-mix(in srgb, var(--complete) 15%, var(--tracker-bg));
   --tracker-done-tag: color-mix(in srgb, var(--complete) 16%, var(--tracker-bg));
   --tracker-marker: #f09837; /* pt.css --marker: Presentation Mode's current marker (step 5.8) */
+  /* A stage collapsing or opening (Ryan, 2026-12-22): one clock for all of it, the project fold's. */
+  --stage-fold: 280ms cubic-bezier(0.4, 0, 0.2, 1);
   line-height: 1.35; /* pt.css .pf */
 }
 
@@ -224,6 +226,226 @@
   height: calc(26em / 14);
   border-radius: calc(2em / 14);
   background: rgba(255, 255, 255, 0.3);
+}
+
+/* ---- a stage collapsed, and its name held in view (the desktop's, Ryan 2026-12-22) ---- */
+
+@property --stage-shut {
+  syntax: "<number>";
+  inherits: true;
+  initial-value: 0;
+}
+
+@property --stage-top {
+  syntax: "<number>";
+  inherits: false;
+  initial-value: 0;
+}
+
+@property --stage-foot {
+  syntax: "<number>";
+  inherits: false;
+  initial-value: 0;
+}
+
+@property --lane-shut {
+  syntax: "<number>";
+  inherits: false;
+  initial-value: 0;
+}
+
+/* The desktop's stage head (ProjectTracker.tsx `StageHead`): `STAGE: NAME` and the line are ONE sticky group, so in a
+   lane scrolled sideways they stay at its left edge until the stage's end pushes them off. The line runs on from the
+   name, inside the group, and the head cuts it at the stage's end — `overflow-x: clip`, which unlike `hidden` makes no
+   scroll container, so the group still sticks to the LANE. That is why the line never passes behind a stuck name and
+   nothing is painted there to hide it: the desktop's window is glass.
+
+   At rest every size is the plain head's: the name 14 / 15 em from the line, the line ending 14 / 15 em short of the
+   stage's end (a margin here, so the clip is there too). Only the room a stage narrower than its own head gives the
+   line is more: the 12 / 15 em the plain head keeps plus the minus's slot, so the minus never widens a stage.
+
+   Collapsing runs on one clock, the project fold's 280 ms (`--stage-fold`), all of it here in CSS. What moves is a
+   registered NUMBER, never a length: `--stage-shut` goes 0 → 1, `--stage-top` and `--stage-foot` are the head's room
+   above and below it in 1 / 15 em, and every size is a calc() of em off them. Transitioning the margins themselves
+   would animate every change of the text size too, since em resolves to other px (found in review: the bars between
+   stages lagged a ⌘−, on the iPad as well). */
+.tracker-sheadrun {
+  --stage-shut: 0;
+  --stage-top: 0;
+  --stage-foot: 8;
+  margin: calc(var(--stage-top) * 1em / 15) calc((1 - var(--stage-shut)) * 14em / 15) calc(var(--stage-foot) * 1em / 15) 0;
+  padding-right: calc((1 - var(--stage-shut)) * 12em / 15);
+  overflow-x: clip;
+  overflow-y: visible;
+  transition:
+    --stage-shut var(--stage-fold),
+    --stage-top var(--stage-fold),
+    --stage-foot var(--stage-fold);
+}
+
+.tracker-slabel {
+  position: sticky;
+  left: 0;
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: calc(6em / 15);
+  height: 100%;
+}
+
+/* The line's box: the minus's slot, then the line. It always keeps the slot's room (the button and its gap to the
+   line), so opening the slot moves the line's left end and nothing else; the line itself overflows it, as
+   far as the window is wide (a lane is never wider), and the head clips it. The whole band is the hover target, as tall
+   as the head: the line is 1 px. */
+.tracker-sline {
+  --stage-toggle: 1.01em; /* the icon and its two paddings, below */
+  --stage-gap: 0.45em; /* the outline divider's own gap between its actions and its rule */
+  flex: none;
+  display: flex;
+  align-self: stretch;
+  width: calc(var(--stage-toggle) + (1 - var(--stage-shut)) * var(--stage-gap));
+  margin-left: calc((8 - 4 * var(--stage-shut)) * 1em / 15);
+}
+
+/* The slot opens as an outline divider's actions do (styles.css `.line-actions`): widthless at rest, grid columns
+   0fr → 1fr with a fade, both on `--divider-actions-dur`, both ways. The clip's `overflow: hidden` and `min-width: 0`
+   are what let it reach zero and keep a closed slot from being pressed; the gap to the line hangs on the button inside
+   it, never on the clip. */
+.tracker-sact {
+  flex: none;
+  display: grid;
+  grid-template-columns: 0fr;
+  transition: grid-template-columns var(--divider-actions-dur) var(--divider-actions-ease);
+}
+
+.tracker-sactclip {
+  min-width: 0;
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  opacity: 0;
+  transition: opacity var(--divider-actions-dur) var(--divider-actions-ease);
+}
+
+.tracker-sline:hover .tracker-sact,
+.tracker-stageshut .tracker-sact {
+  grid-template-columns: 1fr;
+}
+
+.tracker-sline:hover .tracker-sactclip,
+.tracker-stageshut .tracker-sactclip {
+  opacity: 1;
+}
+
+.tracker-sband {
+  flex: none;
+  display: flex;
+  align-items: center;
+  width: var(--pf-vw, 100vw);
+}
+
+.tracker-sheadrun .tracker-srule {
+  min-width: 0;
+  margin-left: 0;
+}
+
+/* The minus: the row pill's own look (styles.css `.row-actions.pill`) round one icon — a white wash of 0.05, the icon
+   0.55em with 0.23em on all four sides, white at 0.65 and white under the pointer (at once, fading back over 200 ms).
+   The dimming is the ICON's opacity, not its colour's alpha: its two bars overlap, and two translucent bars would
+   show a brighter square where they cross. */
+.tracker-stoggle {
+  flex: none;
+  margin-right: var(--stage-gap);
+  padding: 0.23em;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.05);
+  color: #fff;
+}
+
+.tracker-stoggle svg {
+  display: block;
+  width: 0.55em;
+  height: 0.55em;
+  overflow: visible;
+  fill: currentColor;
+  opacity: 0.65;
+  transition: opacity 200ms ease;
+}
+
+.tracker-stoggle:hover svg {
+  opacity: 1;
+  transition-duration: 0s;
+}
+
+/* Minus ⇄ plus: both bars lie flat as the minus; collapsed, one has turned half round and the other a quarter, so the
+   icon spins as it opens into the plus, and back. */
+.tracker-stoggle rect {
+  transform-box: fill-box;
+  transform-origin: center;
+  transition: transform var(--stage-fold);
+}
+
+.tracker-stageshut .tracker-stoggle-flat {
+  transform: rotate(180deg);
+}
+
+.tracker-stageshut .tracker-stoggle-turn {
+  transform: rotate(90deg);
+}
+
+/* The phases' drawer: a one-cell grid whose row AND column go 1fr → 0fr. The row closes the chevrons vertically, from
+   above and below at once (they are centred in it), with a fade; the column lets the stage narrow to its name, the
+   lane closing up after it. One clip, the drawer's own, cuts both. */
+.tracker-sdrawer {
+  display: grid;
+  grid-template-rows: 1fr;
+  grid-template-columns: 1fr;
+  overflow: hidden;
+  transition:
+    grid-template-rows var(--stage-fold),
+    grid-template-columns var(--stage-fold),
+    opacity var(--stage-fold);
+}
+
+.tracker-sdrawer > .tracker-chevs {
+  min-width: 0;
+  min-height: 0;
+  align-self: center;
+  justify-self: start;
+}
+
+.tracker-stageshut .tracker-sdrawer {
+  grid-template-rows: 0fr;
+  grid-template-columns: 0fr;
+  opacity: 0;
+}
+
+/* Collapsed, the name stands on the lane's centre line, where the bars between stages and the chevrons of the other
+   stages are centred: 28 / 14 em of head, then half of the 62 / 14 em chevron, less half of the 20 / 14 em name = 49.
+   No line is left: the head is as wide as its name and plus, 10 / 15 em apart. */
+.tracker-stageshut .tracker-sheadrun {
+  --stage-shut: 1;
+  --stage-top: 49;
+  --stage-foot: 0;
+}
+
+/* Every stage collapsed: nothing stands taller than a name, so the lane closes to one 30 / 14 em line — each name
+   5 / 14 em from its top and bottom, so a lane of ONE stage, which has no bar, is as tall too; the bars' box to that
+   height. The desktop's alone, the bar's transition with it. */
+.tracker-laneshut .tracker-stageshut .tracker-sheadrun {
+  --stage-top: 5;
+  --stage-foot: 5;
+}
+
+:root:not([data-platform="mobile"]) .tracker-sdiv {
+  --lane-shut: 0;
+  margin-top: calc((1 - var(--lane-shut)) * 28em / 14);
+  height: calc((62 - 32 * var(--lane-shut)) * 1em / 14);
+  transition: --lane-shut var(--stage-fold);
+}
+
+:root:not([data-platform="mobile"]) .tracker-laneshut .tracker-sdiv {
+  --lane-shut: 1;
 }
 
 /* ---- the chevrons ---- */

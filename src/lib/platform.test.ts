@@ -403,6 +403,16 @@ describe("which idiom answers what (Phase 13)", () => {
       expect((await capsUnder(dataset)).rowActionsPill).toBe(want);
     });
   }
+  // Ryan, 2026-12-22: a stage's minus and its sticky name, "on the mac desktop app only".
+  for (const [name, dataset, want] of [
+    ["the desktop (no stamp)", {}, true],
+    ["an iPad", { platform: "mobile", idiom: "pad" }, false],
+    ["an iPhone", { platform: "mobile", idiom: "phone" }, false],
+  ] as const) {
+    it(`trackerStageCollapse on ${name}: ${want}`, async () => {
+      expect((await capsUnder(dataset)).trackerStageCollapse).toBe(want);
+    });
+  }
   // Phase 15 (design-p15 D15.6, D15.10): what keeps an edit and the outline's place across a fold —
   // the phone only; the iPad and the desktop answer false, so their G4-1 and their scrolling are as
   // they were.

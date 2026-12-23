@@ -9,6 +9,7 @@ import {
   firstIncompletePhase,
   isChevronTouched,
   isFolded,
+  isStageShut,
   markerPhaseOf,
   pruneTrackerView,
   sanitizeTrackerView,
@@ -20,6 +21,8 @@ import {
   setPresentHidden,
   setProjectChevrons,
   setShowMarker,
+  setStageShut,
+  shutStageKey,
   storedPaneHeight,
   toggleChevron,
   type TrackerView,
@@ -230,6 +233,28 @@ describe("the other parts of the view", () => {
     expect(isFolded(v, "apollo")).toBe(false);
   });
 
+  it("collapses and expands stages, each once, touching neither the project's fold nor any chevron (Ryan, 2026-12-22)", () => {
+    const before = toggleChevron(setFolded(DEFAULT_TRACKER_VIEW, "borealis", true), apollo(), "b1");
+    expect(isStageShut(before, "sa")).toBe(false);
+    let v = setStageShut(before, "sa", true);
+    expect(isStageShut(v, "sa")).toBe(true);
+    expect(isStageShut(v, "sb")).toBe(false);
+    expect(setStageShut(v, "sa", true)).toBe(v);
+    expect(v.chevrons).toBe(before.chevrons);
+    expect(v.folded).toBe(before.folded);
+    expect(v.present).toBe(before.present);
+    // Its phases keep their state for when it opens again.
+    expect(ids(expandedPhasesOf(v, apollo()))).toEqual(["a2", "b1"]);
+    v = setStageShut(v, "sb", true);
+    expect(v.shutStages).toEqual(["sa", "sb"]);
+    // A lane's own key: its stages in lane order, and untouched by another project's stage.
+    expect(shutStageKey(DEFAULT_TRACKER_VIEW, apollo())).toBe("");
+    expect(shutStageKey(setStageShut(v, "elsewhere", true), apollo())).toBe("sa sb");
+    v = setStageShut(v, "sa", false);
+    expect(v.shutStages).toEqual(["sb"]);
+    expect(setStageShut(v, "sa", false)).toBe(v);
+  });
+
   it("stores a dragged pane height in whole px, never under the pane's floor; null is the default", () => {
     expect(storedPaneHeight(412.4)).toBe(412);
     // Under the open floor: the floor, 64 since step 8.1 (it was 96) …
@@ -303,6 +328,8 @@ describe("pruneTrackerView (D12: deleted nodes are pruned)", () => {
     v = setProjectChevrons(v, "borealis", { c1: true });
     v = setFolded(v, "apollo", true);
     v = setFolded(v, "borealis", true);
+    v = setStageShut(v, "sa", true);
+    v = setStageShut(v, "sb", true);
     v = setPresentHidden(v, "borealis", true);
     v = setMarker(v, "apollo", "b1");
     v = setMarker(v, "borealis", "c2");
@@ -340,12 +367,22 @@ describe("pruneTrackerView (D12: deleted nodes are pruned)", () => {
     expect(chevronStatesOf(w, "borealis")).toBeUndefined();
   });
 
+  it("drops a deleted stage's collapse, and only it", () => {
+    const f = full();
+    const v = pruneTrackerView(f, new Set(["sa"]));
+    expect(v.shutStages).toEqual(["sb"]);
+    expect(v.chevrons).toBe(f.chevrons);
+    expect(v.folded).toBe(f.folded);
+    expect(v.present).toBe(f.present);
+  });
+
   it("returns the same view, and the same parts, when nothing it names was deleted", () => {
     const v = full();
     expect(pruneTrackerView(v, new Set(["somewhere-else", "lr7"]))).toBe(v);
     expect(pruneTrackerView(v, new Set())).toBe(v);
     const pruned = pruneTrackerView(v, new Set(["c1"]));
     expect(pruned.folded).toBe(v.folded);
+    expect(pruned.shutStages).toBe(v.shutStages);
     expect(pruned.present.hidden).toBe(v.present.hidden);
     expect(pruned.present.markers).toBe(v.present.markers);
     expect(chevronStatesOf(pruned, "apollo")).toBe(chevronStatesOf(v, "apollo"));
@@ -361,6 +398,7 @@ describe("sanitizeTrackerView (a persisted copy, untrusted)", () => {
     let v = toggleChevron(DEFAULT_TRACKER_VIEW, apollo(), "b1");
     v = toggleChevron(v, apollo(), "a2");
     v = setFolded(v, "apollo", true);
+    v = setStageShut(v, "sb", true);
     v = setPaneHeight(v, 420);
     v = setPresentHidden(v, "borealis", true);
     v = setShowMarker(v, false);
@@ -373,11 +411,13 @@ describe("sanitizeTrackerView (a persisted copy, untrusted)", () => {
     const v = sanitizeTrackerView({
       chevrons: { apollo: { a2: true, a3: "yes", a4: 0, b1: false, b2: null }, borealis: ["c1"], ceres: 7, dione: {}, europa: { e1: { open: true } } },
       folded: ["apollo", 1, "apollo", null, "borealis"],
+      shutStages: ["sa", {}, "sa", 4, "sb"],
       paneHeight: "tall",
       present: { hidden: "borealis", showMarker: "yes", autoCollapse: 1, markers: { apollo: "a3", borealis: 4, ceres: null } },
     });
     expect(v.chevrons).toEqual({ apollo: { a2: true, b1: false } });
     expect(v.folded).toEqual(["apollo", "borealis"]);
+    expect(v.shutStages).toEqual(["sa", "sb"]);
     expect(v.paneHeight).toBeNull();
     expect(v.present).toEqual({ hidden: [], showMarker: true, autoCollapse: false, markers: { apollo: "a3" } });
   });
@@ -390,6 +430,9 @@ describe("sanitizeTrackerView (a persisted copy, untrusted)", () => {
     expect(v.present).toEqual(DEFAULT_TRACKER_VIEW.present);
     const w = sanitizeTrackerView({ present: { showMarker: false } });
     expect(w.present).toEqual({ hidden: [], showMarker: false, autoCollapse: false, markers: {} });
+    // A blob from before a stage could collapse has none collapsed, and a bad list is none.
+    expect(v.shutStages).toEqual([]);
+    expect(sanitizeTrackerView({ shutStages: "sa", folded: ["apollo"] })).toMatchObject({ shutStages: [], folded: ["apollo"] });
     const old = sanitizeTrackerView({ expanded: { apollo: ["a2", "b1"] }, folded: ["apollo"] });
     expect(old.chevrons).toEqual({});
     expect(Object.prototype.hasOwnProperty.call(old, "expanded")).toBe(false);

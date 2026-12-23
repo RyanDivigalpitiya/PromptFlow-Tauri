@@ -44,6 +44,10 @@ export interface TrackerView {
   readonly chevrons: Readonly<Record<string, ChevronStates>>;
   /** The folded projects (their lane shut), by node id. */
   readonly folded: readonly string[];
+  /** The collapsed STAGES (Ryan, 2026-12-22: the minus on a stage's line), by node id: a collapsed stage
+   * draws only `STAGE: NAME` and its plus. Its phases keep their own state (`chevrons`) for when it opens
+   * again. Only the desktop draws the button (`caps.trackerStageCollapse`), so elsewhere it is empty. */
+  readonly shutStages: readonly string[];
   /** The pane's height as the user dragged it, in CSS px; null until dragged, which is the default:
    * the mockup's 338 px (`TRACKER_PANE_DEFAULT` in `lib/trackerPane.ts`). Either way it is drawn
    * clamped against the window (`trackerRowSize`). 0 is the pane dragged shut (step 8.1): hidden,
@@ -62,6 +66,7 @@ export const DEFAULT_PRESENT_VIEW: PresentView = Object.freeze({
 export const DEFAULT_TRACKER_VIEW: TrackerView = Object.freeze({
   chevrons: Object.freeze({}) as Readonly<Record<string, ChevronStates>>,
   folded: Object.freeze([]) as readonly string[],
+  shutStages: Object.freeze([]) as readonly string[],
   paneHeight: null,
   present: DEFAULT_PRESENT_VIEW,
 });
@@ -128,6 +133,17 @@ export function expandedPhasesFrom(states: ChevronStates | undefined, project: T
 /** Whether `project` is folded. */
 export function isFolded(view: TrackerView, projectId: string): boolean {
   return view.folded.includes(projectId);
+}
+
+/** Whether stage `stageId` is collapsed. */
+export function isStageShut(view: TrackerView, stageId: string): boolean {
+  return view.shutStages.includes(stageId);
+}
+
+/** `project`'s own collapsed stages, as one string of their ids — equal (by value) until one of ITS stages
+ * collapses or opens, so a memo'd lane is not re-rendered by another project's (step 3.5's grain). */
+export function shutStageKey(view: TrackerView, project: TrackedProject): string {
+  return project.stages.filter((s) => isStageShut(view, s.id)).map((s) => s.id).join(" ");
 }
 
 /** Where `project`'s current marker sits (D15): on the phase it was dragged to while that phase is
@@ -218,6 +234,12 @@ export function setFolded(view: TrackerView, projectId: string, folded: boolean)
   return next === view.folded ? view : { ...view, folded: next };
 }
 
+/** Collapse or expand a stage. */
+export function setStageShut(view: TrackerView, stageId: string, shut: boolean): TrackerView {
+  const next = withMember(view.shutStages, stageId, shut);
+  return next === view.shutStages ? view : { ...view, shutStages: next };
+}
+
 /** Store a dragged pane height (`storedPaneHeight`), or null for the default. */
 export function setPaneHeight(view: TrackerView, h: number | null): TrackerView {
   const next = storedPaneHeight(h);
@@ -255,7 +277,7 @@ export function setMarker(view: TrackerView, projectId: string, phaseId: string 
 }
 
 /** Drop every reference to a deleted node (D12): a deleted project's chevrons, fold, hidden tick and
- * marker; a deleted phase's chevron from every project and as a marker's target (a project left with
+ * marker; a deleted stage's collapse; a deleted phase's chevron from every project and as a marker's target (a project left with
  * no clicked chevron has no entry). Ids that only MOVED stay (a dormant project keeps its view state
  * and has it back when it counts again). The same view when nothing referred to them. */
 export function pruneTrackerView(view: TrackerView, deleted: ReadonlySet<string>): TrackerView {
@@ -272,14 +294,15 @@ export function pruneTrackerView(view: TrackerView, deleted: ReadonlySet<string>
     chevrons = Object.fromEntries(kept);
   }
   const folded = keep(view.folded);
+  const shutStages = keep(view.shutStages);
   const hidden = keep(view.present.hidden);
   let markers = view.present.markers;
   if (Object.entries(markers).some(([k, v]) => deleted.has(k) || deleted.has(v))) {
     markers = Object.fromEntries(Object.entries(markers).filter(([k, v]) => !deleted.has(k) && !deleted.has(v)));
   }
-  if (chevrons === view.chevrons && folded === view.folded && hidden === view.present.hidden && markers === view.present.markers) return view;
+  if (chevrons === view.chevrons && folded === view.folded && shutStages === view.shutStages && hidden === view.present.hidden && markers === view.present.markers) return view;
   const present = hidden === view.present.hidden && markers === view.present.markers ? view.present : { ...view.present, hidden, markers };
-  return { ...view, chevrons, folded, present };
+  return { ...view, chevrons, folded, shutStages, present };
 }
 
 // ---- the persisted copy ---------------------------------------------------------------------------
@@ -319,6 +342,7 @@ export function sanitizeTrackerView(raw: unknown): TrackerView {
   return {
     chevrons,
     folded: idList(raw.folded),
+    shutStages: idList(raw.shutStages),
     paneHeight: storedPaneHeight(typeof raw.paneHeight === "number" ? raw.paneHeight : null),
     present,
   };

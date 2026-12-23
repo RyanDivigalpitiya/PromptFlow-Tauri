@@ -24,11 +24,14 @@ import {
   expandAlone,
   expandedPhasesFrom,
   isFolded,
+  isStageShut,
   markerPhaseOf,
   setChevron,
   setFolded,
   setMarker,
   setPaneHeight,
+  setStageShut,
+  shutStageKey,
   type ChevronStates,
   type TrackerView,
 } from "../lib/trackerView";
@@ -66,7 +69,7 @@ import "./ProjectTracker.css";
  * when its first line changed. A re-derivation hands back the same stage and project objects where
  * nothing moved (`keepUnchanged`), and every level of the pane is memo'd on them — the pane itself
  * (no props, so the App re-rendering for a new node count re-renders nothing here), each project's
- * lane (its project, its fold and its own clicked chevrons) and each stage — so a promotion, a
+ * lane (its project, its fold, its own clicked chevrons and its own collapsed stages) and each stage — so a promotion, a
  * demotion, a reorder, an indent, a delete, a completion or a remote delta re-renders the lane it
  * changed and nothing else, and an outline change the tracker does not read none of it.
  *
@@ -85,6 +88,13 @@ import "./ProjectTracker.css";
  * the pane ends its edit (`keepCaret`); a press on a label to edit it hands the focus over from the
  * outline (`pressLabel`, step 4.3). The buttons take no Tab stop (D20: no keyboard navigation inside
  * the tracker in this release).
+ *
+ * A stage collapses too, on the desktop (Ryan, 2026-12-22; `caps.trackerStageCollapse`, `StageHead`): the pointer on
+ * its line opens a round minus at the line's front, the line giving way from its left end exactly as an outline
+ * divider's does (`.line-actions`), and pressing it closes the stage's phases vertically, takes the line away and
+ * leaves `STAGE: NAME` on the lane's centre line with the minus turned into a plus. Its state is the view's
+ * (`shutStages`), so both modes share it. While a lane scrolls sideways each stage's name and minus stay at the lane's
+ * left edge until the stage's own end pushes them off.
  *
  * Read-only (D13's Presentation Mode, the one switch: `setLabelsReadOnly` in `state/trackerLabel.ts`,
  * read at each click): nothing edits — a project's whole title row is one control that folds it (step
@@ -327,6 +337,7 @@ export const ProjectTracker = memo(function ProjectTracker() {
                       <TrackerProject
                         project={p}
                         folded={isFolded(view, p.id)}
+                        shut={shutStageKey(view, p)}
                         states={chevronStatesOf(view, p.id)}
                         marker={present ? (drag !== null && drag.projectId === p.id ? drag.phaseId : markerPhaseOf(view, p)) : null}
                       />
@@ -507,30 +518,35 @@ const TrackerSplit = memo(function TrackerSplit({ paneRef, font, present }: { pa
  * `inert`, so nothing clipped away can be reached. Memo'd on the derived project (the same object
  * while its lane is unchanged, `keepUnchanged`), its fold and its own clicked chevrons (`states`, the
  * same object until one of its chevrons is clicked; undefined while none has been, when every chevron
- * is on its default — the first incomplete phase, read from the project) and, presenting, the phase its current
+ * is on its default — the first incomplete phase, read from the project), its own collapsed stages
+ * (`shut`, their ids in one string: `shutStageKey`) and, presenting, the phase its current
  * marker sits under (`marker`, step 5.8; null docked, and when every phase is complete). */
 const TrackerProject = memo(function TrackerProject({
   project,
   folded,
+  shut,
   states,
   marker,
 }: {
   project: TrackedProject;
   folded: boolean;
+  shut: string;
   states: ChevronStates | undefined;
   marker: string | null;
 }) {
   const expanded = useMemo(() => expandedPhasesFrom(states, project), [states, project]);
+  const shutStages = useMemo(() => new Set(shut === "" ? [] : shut.split(" ")), [shut]);
   const last = project.stages.length - 1;
   return (
     <div className={"tracker-project" + (folded ? " tracker-shut" : "")} data-project-id={project.id}>
       <ProjectHead id={project.id} folded={folded} />
       <div className="tracker-fold">
         <div className="tracker-foldclip" inert={folded}>
-          <div className="tracker-lane">
+          {/* With every stage collapsed there are no chevrons to stand level with: the lane is one line tall. */}
+          <div className={"tracker-lane" + (caps.trackerStageCollapse && project.stages.every((s) => shutStages.has(s.id)) ? " tracker-laneshut" : "")}>
             {project.stages.map((s, i) => (
               <Fragment key={s.id}>
-                <TrackerStage projectId={project.id} stage={s} expanded={expanded} marker={marker} />
+                <TrackerStage projectId={project.id} stage={s} expanded={expanded} marker={marker} shut={shutStages.has(s.id)} />
                 {i < last && (
                   <span className="tracker-sdiv" aria-hidden="true">
                     <span className="tracker-sbar" />
@@ -611,6 +627,8 @@ interface TrackerStageProps {
   expanded: ReadonlySet<string>;
   /** The phase the project's current marker sits under (presenting; step 5.8), or null. */
   marker: string | null;
+  /** The stage is collapsed: only its name and its plus are drawn (the desktop's, `StageHead`). */
+  shut: boolean;
 }
 
 /** A stage re-renders only when its own derived stage changed (`keepUnchanged` keeps the object
@@ -620,26 +638,153 @@ interface TrackerStageProps {
 const sameStage = (a: TrackerStageProps, b: TrackerStageProps): boolean =>
   a.projectId === b.projectId &&
   a.stage === b.stage &&
+  a.shut === b.shut &&
   a.stage.phases.every((ph) => a.expanded.has(ph.id) === b.expanded.has(ph.id) && (a.marker === ph.id) === (b.marker === ph.id));
 
 /** A stage: its head (`STAGE:`, its name upper-cased by CSS, a rule that stops short of the last
- * chevron's point) over its row of chevrons. */
-const TrackerStage = memo(function TrackerStage({ projectId, stage, expanded, marker }: TrackerStageProps) {
-  return (
-    <div className="tracker-stage" data-stage-id={stage.id}>
-      <div className="tracker-shead">
-        <span className="tracker-skey">STAGE:</span>
-        <StageName id={stage.id} />
-        <span className="tracker-srule" />
+ * chevron's point) over its row of chevrons. On the desktop the head carries the stage's minus and the
+ * chevrons sit in a drawer it closes, `inert` while closed so nothing clipped away can be reached. */
+const TrackerStage = memo(function TrackerStage({ projectId, stage, expanded, marker, shut }: TrackerStageProps) {
+  const chevs = (
+    <div className="tracker-chevs">
+      {stage.phases.map((ph) => (
+        <TrackerChevron key={ph.id} projectId={projectId} phaseId={ph.id} number={ph.number} done={ph.isCompleted} open={expanded.has(ph.id)} marked={marker === ph.id} />
+      ))}
+    </div>
+  );
+  if (!caps.trackerStageCollapse) {
+    return (
+      <div className="tracker-stage" data-stage-id={stage.id}>
+        <div className="tracker-shead">
+          <span className="tracker-skey">STAGE:</span>
+          <StageName id={stage.id} />
+          <span className="tracker-srule" />
+        </div>
+        {chevs}
       </div>
-      <div className="tracker-chevs">
-        {stage.phases.map((ph) => (
-          <TrackerChevron key={ph.id} projectId={projectId} phaseId={ph.id} number={ph.number} done={ph.isCompleted} open={expanded.has(ph.id)} marked={marker === ph.id} />
-        ))}
+    );
+  }
+  return (
+    <div className={"tracker-stage" + (shut ? " tracker-stageshut" : "")} data-stage-id={stage.id}>
+      <StageHead id={stage.id} shut={shut} />
+      <div
+        className="tracker-sdrawer"
+        inert={shut}
+        // The second click of a double-click on the plus lands on a chevron coming up under the pointer: not a press of it.
+        onClickCapture={(e) => {
+          if (justOpened.id === stage.id && performance.now() - justOpened.at < STAGE_FOLD_WATCH_MS) e.stopPropagation();
+        }}
+      >
+        {chevs}
       </div>
     </div>
   );
 }, sameStage);
+
+/**
+ * The desktop's stage head (Ryan, 2026-12-22). One group — `STAGE:`, the name, then the line — that is `position:
+ * sticky` at the lane's left edge, so a long stage scrolled sideways keeps its name, and the minus, in view until its
+ * own end pushes them off. The LINE is inside that group and runs on from it, cut at the stage's end by the head's
+ * `overflow-x: clip`: it always starts after the name, so nothing has to be painted behind the name to hide it (the
+ * desktop window is glass; there is no flat colour to paint).
+ *
+ * The line's box (`.tracker-sline`: the minus's slot, then the line itself) is the hover target, a band as tall as the
+ * head. The slot opens as an outline divider's actions do — grid columns 0fr → 1fr and a fade on that reveal's own
+ * clock — and takes its width off the line's left end, from room the box always keeps, so nothing else moves.
+ *
+ * A group WIDER than the lane (a long name in a narrow window, or at a large text size) sticks by its other end: its
+ * `left` is then the lane's width less its own, so scrolling brings in the end of the name and the minus first, and
+ * holds those. CSS cannot compare the two widths, so an observer of both sets it; nothing it writes changes a size.
+ */
+const StageHead = memo(function StageHead({ id, shut }: { id: string; shut: boolean }) {
+  const labelRef = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const label = labelRef.current;
+    const lane = label?.closest<HTMLElement>(".tracker-lane");
+    if (!label || !lane) return;
+    const ro = new ResizeObserver(() => {
+      const room = lane.clientWidth - parseFloat(getComputedStyle(lane).paddingRight) - label.offsetWidth;
+      label.style.left = room < 0 ? `${room}px` : "";
+    });
+    ro.observe(label);
+    ro.observe(lane);
+    return () => ro.disconnect();
+  }, []);
+  return (
+    <div className="tracker-shead tracker-sheadrun">
+      <div ref={labelRef} className="tracker-slabel">
+        <span className="tracker-skey">STAGE:</span>
+        <StageName id={id} />
+        <span className="tracker-sline">
+          <span className="tracker-sact">
+            <span className="tracker-sactclip">
+              <StageToggle id={id} shut={shut} />
+            </span>
+          </span>
+          <span className="tracker-sband">
+            <span className="tracker-srule" />
+          </span>
+        </span>
+      </div>
+    </div>
+  );
+});
+
+/** The minus that collapses a stage and the plus that opens it again: ONE icon of two bars, both lying flat as the
+ * minus; collapsing turns one a half turn and the other a quarter, so the minus spins into the plus (CSS, on the
+ * stage's own clock). Each bar is an arm of the SPARC Design System's Plus-rounded corners (`IconPlusRoundedCorners`,
+ * the outline rows' +), 6.72 of its 32 units thick with round ends. No Tab stop (D20). */
+const StageToggle = memo(function StageToggle({ id, shut }: { id: string; shut: boolean }) {
+  const name = useLabel(id);
+  return (
+    <button
+      type="button"
+      className="tracker-stoggle"
+      tabIndex={-1}
+      aria-label={`${shut ? "Expand" : "Collapse"} stage ${name}`}
+      aria-expanded={!shut}
+      onClick={(e) => {
+        const stage = e.currentTarget.closest<HTMLElement>(".tracker-stage");
+        const next = !isStageShut(useWindowState.getState().tracker, id);
+        editView((v) => setStageShut(v, id, next));
+        if (!next) justOpened = { id, at: performance.now() };
+        else if (stage) holdStageInView(stage);
+      }}
+    >
+      <svg viewBox="0 0 32 32" aria-hidden="true">
+        <rect className="tracker-stoggle-flat" x="0" y="12.64" width="32" height="6.72" rx="3.36" />
+        <rect className="tracker-stoggle-turn" x="0" y="12.64" width="32" height="6.72" rx="3.36" />
+      </svg>
+    </button>
+  );
+});
+
+/** How long a stage takes to collapse (ProjectTracker.css `--stage-fold`, 280 ms), and a little over. */
+const STAGE_FOLD_WATCH_MS = 400;
+
+/** The stage last opened by its plus, and when (`TrackerStage`'s guard against a double-click's second click). */
+let justOpened = { id: "", at: -Infinity };
+
+/** A stage collapsed while its lane was scrolled into the middle of it: the stage shrinks to its name from the right,
+ * and its name — and the plus just pressed — would go off the lane's left edge with it. So while it closes, whatever
+ * of its name the stage's end has pushed past that edge is scrolled back, frame by frame: the name stays put at the
+ * edge and the next stage comes up to it. A stage whose name was never past the edge is not scrolled, a name wider
+ * than the lane may stand as far past it as it does stuck (`StageHead`), and Presentation Mode starting or ending ends
+ * it: that commit puts the lanes' own scroll places back. */
+function holdStageInView(stage: HTMLElement): void {
+  const lane = stage.closest<HTMLElement>(".tracker-lane");
+  const label = stage.querySelector<HTMLElement>(".tracker-slabel");
+  if (!lane || !label) return;
+  const until = performance.now() + STAGE_FOLD_WATCH_MS;
+  const mode = presentingNow();
+  const step = () => {
+    if (!label.isConnected || !stage.classList.contains("tracker-stageshut") || presentingNow() !== mode) return;
+    const past = lane.getBoundingClientRect().left - label.getBoundingClientRect().left + (parseFloat(label.style.left) || 0);
+    if (past > 0.5) lane.scrollLeft -= Math.ceil(past);
+    if (performance.now() < until) requestAnimationFrame(step);
+  };
+  requestAnimationFrame(step);
+}
 
 const StageName = memo(function StageName({ id }: { id: string }) {
   const name = useLabel(id);
@@ -815,7 +960,8 @@ function armMarker(src: PressSource, el: Element, projectId: string, from: strin
   const point = parseFloat(getComputedStyle(pane).fontSize) * CHEVRON_POINT_EM;
   /** The phase whose chevron's body centre is nearest the pointer at `x`, along this lane. */
   const nearest = (x: number): string | null => {
-    const cells = [...lane.querySelectorAll<HTMLElement>(".tracker-cell")];
+    // A collapsed stage's chevrons are clipped away, their boxes still under the stages after it: no drop there.
+    const cells = [...lane.querySelectorAll<HTMLElement>(".tracker-stage:not(.tracker-stageshut) .tracker-cell")];
     const at = nearestChevron(
       cells.map((c) => {
         const r = c.getBoundingClientRect();
