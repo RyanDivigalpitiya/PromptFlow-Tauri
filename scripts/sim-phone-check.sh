@@ -52,7 +52,8 @@
 # Groups, in this order (the numbers are names): plist (00, on the host, before anything is
 # installed), launch (01), safe (02), topbar (05), sheets (06), keyboard (07), swipe (09), touch (10),
 # drawer (14), pair (11, a second launch on an EMPTY leaf; it terminates the app), shots (12, on the
-# host); then the SE repeat under PF_P13_SE=1; then the summary. docs/mobile/phase13-gating.json
+# host); then the SE repeat under PF_P13_SE=1; then the summary. Between `pair` and `shots`,
+# `foreign_paste` records what a paste of another app's text does: no group, never judged. docs/mobile/phase13-gating.json
 # lists the ones that gate (each step's commit adds its groups; from C9 every group — vitest pins it).
 # ISOLATION: every group that drives the running app (safe … pair) starts with `viewport-restore`
 # FIRST, then `reset`, `blur`, `pane-close`, `unpin-members`, `font-reset`, `unstage` (which also
@@ -72,6 +73,8 @@
 # in the clean-up, on a failure too; never the shared iPhone Air devices or "SPARC Fleet QA", and any
 # id matching a physical device's prefix is refused; a throwaway store leaf p13-<ts>.sqlite launched
 # with PROMPTFLOW_STORE, PROMPTFLOW_SPIKE=1 and PROMPTFLOW_DEMO_SEED=1, and for `pair` an EMPTY one.
+# The one write to the simulator's pasteboard from outside (`foreign_paste`) comes after another look
+# for Simulator.app, which would sync it with this Mac's.
 # FAILED lines and the evidence path go to the transcript on fd 3. Every log reader splits on "\n"
 # only. A helper's own exit status counts: a judge (python) that fails is its group's FAIL; a simkeys,
 # simctl or notifyutil failure is its INCONCLUSIVE.
@@ -1441,7 +1444,8 @@ g_swipe() {
 # the bar's Pin → the store's is_highlighted 1 and the drawer (opened by a finger tap on the focus
 # button) lists the row; a tap on the scrim closes it; the bar's same button on the pinned row → 0, no
 # longer listed (its label, Unpin from Focus, is qa 24 I40's); the bar's Add note → the row's note
-# editor focused, whether the soft keyboard stayed RECORDED.
+# editor focused, whether the soft keyboard stayed RECORDED. Last, the bar's Paste of the app's OWN copy
+# (`paste_own_copy`); text another app copied is `foreign_paste`'s, recorded after every group.
 hold_row() {
   local id=$1 r x y n
   r=$(text_rect "$id"); [ -n "$r" ] || inconclusive "row $id is not on screen"
@@ -1542,6 +1546,61 @@ g_touch() {
   sleep 1; dump
   check "the bar's Add note: the row's note editor focused ($(dj .phone.active))" "[ \"\$(dj .phone.focusId)\" = '$id' ] && [ \"\$(dj .phone.active)\" = textarea ]"
   record "after Add note the soft keyboard $(kb_line "$l" hide >/dev/null 2>&1 && echo 'went down' || echo 'stayed up')"
+  blur_all
+  paste_own_copy
+}
+# sel_tap ACTION — the selection bar's ACTION button, tapped by a finger once its centre hit-tests to it
+# (the row is wider than its box: a finger drags it into view first); the `strip` record must name ACTION.
+sel_tap() {
+  local a=$1 b i y n
+  for i in 1 2 3 4; do
+    dump
+    b=$(djc ".p12.selButtons[\"$a\"] // empty")
+    [ -n "$b" ] || missing "the selection bar's $a ($(djc '.p12.selButtons | keys'))"
+    [ "$(echo "$b" | jq .hit)" != true ] || break
+    [ "$i" != 4 ] || inconclusive "the selection bar's $a never came into view ($b)"
+    y=$(echo "$b" | jq '.y + .h / 2')
+    sk "fdrag:$(R "$(dj '.phone.inner.w * 0.7')" "$y"),$(R "$(dj '.phone.inner.w * 0.2')" "$y"),40,300" >/dev/null
+    sleep 0.8
+  done
+  n=$(jl_count)
+  tap_rect "$b" "[data-sel-action]" "the selection bar's $a"
+  python3 "$H" first-since "$(jl)" "$n" strip action "$a" >/dev/null || inconclusive "the tap meant for the selection bar's $a was taken as another button's"
+}
+# pasted_row SRC DST — the id of DST's next sibling when it is a copy of SRC (its text and kind, another id).
+pasted_row() {
+  sq "select n.id from nodes n, nodes s, nodes d where s.id = '$1' and d.id = '$2' and n.id <> s.id and n.text = s.text and n.kind = s.kind and n.parent is d.parent and n.position > d.position and not exists (select 1 from nodes m where m.parent is d.parent and m.position > d.position and m.position < n.position)"
+}
+# paste_own_copy — a row held, the selection bar's Copy and Done, another row edited, the keyboard bar's
+# Paste: the copied row goes in as a NODE below the edited one, whose text stays, the caret in it and the
+# soft keyboard still up. iOS asks before an app reads what ANOTHER app copied, never its own copy: a
+# prompt here would hold the row back, so its arrival in the store with no answer given is the proof.
+paste_own_copy() {
+  local two src dst t0 c0 new l n
+  dump
+  two=$(jq -c '.phone.outline.rect as $o | [.phone.rowsOnScreen[] | select(.children == 0 and .noted == false and .kind == "checkbox" and .text != null and .top >= $o.y and .bottom <= $o.y + $o.h / 2) | .id][0:2]' "$BASE/dom.json")
+  [ "$(echo "$two" | jq length)" = 2 ] || inconclusive "no two childless rows in the outline's upper half to copy and paste between"
+  src=$(echo "$two" | jq -r '.[0]'); dst=$(echo "$two" | jq -r '.[1]')
+  hold_row "$src"
+  jq -e --arg id "$src" '[.gest.rows[] | select(.selected) | .id] == [$id]' "$BASE/dom.json" >/dev/null || inconclusive "the hold did not select row $src alone"
+  n=$(jl_count)
+  sel_tap copy
+  check "the selection bar's Copy writes the pasteboard (a clipboard-write record)" "python3 '$H' first-since '$(jl)' '$n' clipboard-write"
+  sel_tap done
+  sleep 0.3
+  edit_row "$dst"
+  [ -z "$(pasted_row "$src" "$dst")" ] || inconclusive "a copy of row $src is below row $dst already"
+  t0=$(sq "select hex(text) from nodes where id = '$dst'"); c0=$(sq 'select count(*) from nodes')
+  l=$(log_count)
+  kb_tap paste
+  check "the bar's Paste of the app's own copy: the copied row is a new NODE below the edited one, no prompt in the way" "wait_for 5 \"[ -n \\\"\\\$(pasted_row '$src' '$dst')\\\" ]\""
+  if [ "$CK" != 1 ]; then shot 08-paste-own-copy; not_reached "the pasted row's caret and keyboard (screenshot 08-paste-own-copy)"; return 0; fi
+  new=$(pasted_row "$src" "$dst")
+  check "…one row more, the edited row's own text untouched" "[ \"\$(sq 'select count(*) from nodes')\" = $((c0 + 1)) ] && [ \"\$(sq \"select hex(text) from nodes where id = '$dst'\")\" = '$t0' ]"
+  sleep 0.8; dump
+  check "…the caret in the pasted row (focusId $(dj .phone.focusId), $(dj .phone.active))" "[ \"\$(dj .phone.focusId)\" = '$new' ] && [ \"\$(dj .phone.active)\" = editor ]"
+  check "…and the soft keyboard still up" "soft_up"
+  record "during the paste the soft keyboard $(kb_line "$l" hide >/dev/null 2>&1 && echo 'went down and came back' || echo 'never moved')"
   blur_all
 }
 
@@ -1794,6 +1853,39 @@ g_pair() {
   rm -f "$BASE/installed.$dev_key.running"
 }
 
+# foreign_paste — the toolbar's Paste of text ANOTHER app copied (`simctl pbcopy`), where iOS may put up
+# its "Allow Paste" prompt. RECORDED only, in no group: nothing here can answer that prompt, and it would
+# block every later step, so it runs after the device's last group, on a launch of its own, and ends the
+# app. Every word of its helpers is a note — a target missing or a finger missed ends it, and judges nothing.
+foreign_paste() {
+  local n id mark
+  step() { shift; note "foreign paste (record only): $*"; }
+  GKEY=foreign-paste; HELPERS=/dev/null
+  [ -n "$U" ] && [ -f "$BASE/installed.$dev_key" ] || inconclusive "no app"
+  need_cal
+  mark="pf-phone-check $TS"
+  if pgrep -x Simulator >/dev/null; then inconclusive "Simulator.app is running: its pasteboard sync would reach this Mac's"; fi
+  printf '%s' "$mark" | xcrun simctl pbcopy "$U" || helper_failed "simctl pbcopy" 1
+  n=$(jl_count)
+  SIMCTL_CHILD_PROMPTFLOW_STORE="$LEAF" SIMCTL_CHILD_PROMPTFLOW_SPIKE=1 \
+    xcrun simctl launch --terminate-running-process "$U" "$BUNDLE" >/dev/null 2>&1 || helper_failed "simctl launch" 1
+  wait_for 60 "python3 '$H' first-since '$(jl)' '$n' session" || inconclusive "no session record from its launch"
+  sleep 2
+  isolate
+  outline_to_top
+  id=$(jq -r '[.phone.rowsOnScreen[] | select(.children == 0 and .kind == "checkbox" and .text != null)][1].id // empty' "$BASE/dom.json")
+  [ -n "$id" ] || inconclusive "no childless row on screen"
+  edit_row "$id"
+  kb_tap paste
+  sleep 3
+  shot 09-foreign-paste
+  if [ "$(sq "select instr(text, '$mark') > 0 from nodes where id = '$id'")" = 1 ]; then
+    record "the text went into the row with no prompt"
+  else
+    record "the text had not gone in after 3 s — a prompt, or nothing read: see 09-foreign-paste.png"
+  fi
+}
+
 # shots (12) — on the HOST, after `pair`: every shot the groups took present, the set at half size as
 # 128-colour palette PNGs within the 1.5 MB budget (Phase 2's), each one's pixel size recorded.
 SHOTS_BUDGET=1500000
@@ -1886,6 +1978,10 @@ body() {
   U=""
   run_group plist g_plist
   run_device air "" launch safe topbar sheets keyboard swipe touch drawer pair
+  set +e
+  ( set -e; foreign_paste )
+  set -e
+  [ -z "$U" ] || xcrun simctl terminate "$U" "$BUNDLE" >/dev/null 2>&1 || true
   run_group shots g_shots
   if [ -n "$SE" ]; then
     run_device se "se-" "${SE_GROUPS[@]}"

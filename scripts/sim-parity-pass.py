@@ -25,7 +25,8 @@ the full run later.
                  text coalescing has passed); caret (↑ / ↓ across rows, a MOUSE click on a static
                  row's character k — aimed and checked as the Phase 10 pointer pass aims —, and an
                  informational finger tap); assistant again, late; clipboard (⇧⌘C's markdown on the
-                 simulator's pasteboard); and, informational, ⌘= held for 1.5 s (key repeat).
+                 simulator's pasteboard, then two rows copied with ⌘C and pasted with ⌘V as NODES);
+                 and, informational, ⌘= held for 1.5 s (key repeat).
 
 Every judged step starts from a state it checks: a fixture's `fixture` record (its id, the staged
 text and caret, the editor focused), an action step's `action` record (its step, `sent`), the
@@ -688,6 +689,61 @@ def clipboard_group():
     no_simulator_app()
     pb = subprocess.run(["xcrun", "simctl", "pbpaste", udid], capture_output=True, text=True).stdout
     step("clipboard", "⇧⌘C puts the desktop's markdown on the pasteboard (never bridged)", pb == f["expectClipboard"], pasteboard=pb, want=f["expectClipboard"])
+    nodes_paste()
+
+
+def staged_leaf():
+    """⇧F12's `context` record: the staged leaf `abc` under `ctx`, after its sibling `first`."""
+    n = len(lines_now())
+    sim("shift+f12")
+    ctx = wait_for(n, lambda e: e.get("type") == "context" and e.get("ctx") == "editor", 8)
+    if not ctx or ctx[-1].get("active") != "editor" or not ctx[-1].get("prevSibling"):
+        raise Inconclusive(f"⇧F12 did not focus its staged leaf: {ctx[-1] if ctx else None}")
+    return ctx[-1]
+
+
+def nodes_paste():
+    """Two rows (`first` and `abc`) selected by a mouse sweep, ⌘C, a fresh leaf `abc` focused, ⌘V: the
+    two go in below it as NODES. Read back from the dump alone, which names a pasted row by its id and
+    its text's length: the caret at the end of the last one, then ↑ to the other and ↑ to the leaf."""
+    calibrate()
+    c = staged_leaf()
+    first, leaf = c["prevSibling"], c["node"]
+    at = {r["id"]: r for r in dump()["gest"]["rows"]}
+    a, z = at.get(first), at.get(leaf)
+    if not a or not z or not a.get("text"):
+        raise Inconclusive("the two staged rows are not on screen to sweep")
+    aim(a["text"]["x"] + 12 + OFF[0], a["text"]["y"] + a["text"]["h"] / 2 + OFF[1], "the sweep's start")
+    zx, zy = a["text"]["x"] + 60 + OFF[0], z["row"]["y"] + z["row"]["h"] / 2 + OFF[1]
+    sim("mdown", "sleep:150", f"mmove:{zx},{zy}", "sleep:300")
+    try:
+        settle(zx, zy, "the sweep's end")
+    finally:
+        sim("mup", "sleep:600")
+    sel = [r["id"] for r in dump()["gest"]["rows"] if r["selected"]]
+    if sel != [first, leaf]:
+        raise Inconclusive(f"the sweep did not select the two staged rows: {sel}")
+    sim("cmd+c", "sleep:600")
+    no_simulator_app()
+    pb = subprocess.run(["xcrun", "simctl", "pbpaste", udid], capture_output=True, text=True).stdout
+    if not step("clipboard", "⌘C over two selected rows puts their bullet list on the pasteboard", pb == "- first\n- abc", pasteboard=pb):
+        return
+    leaf = staged_leaf()["node"]
+    before = dump()["rows"]
+    sim("cmd+v", "sleep:900")
+    d = dump()
+    rows, depth = d["rows"], {r["id"]: r["depth"] for r in d["gest"]["rows"]}
+    new = [i for i in rows if i not in before]
+    below = rows[rows.index(leaf) + 1:][:2] if leaf in rows else []
+    carets = [edit_of(d)]
+    for _ in range(2):
+        sim("up", "sleep:400")
+        carets.append(edit_of(dump()))
+    walk = [[e.get("focusId"), e.get("len")] for e in carets]
+    step("clipboard", "⌘V of them into a row pastes two NODES below it, its siblings, the caret at the end of the last — and nothing into the row's text",
+         len(new) == 2 and below == new and all(depth.get(i) == depth.get(leaf) for i in new)
+         and walk == [[new[1], 3], [new[0], 5], [leaf, 3]] and carets[0].get("sel") == [3, 3] and carets[2].get("text") == "abc",
+         leaf=leaf, new=new, below=below, walk=walk, sel=carets[0].get("sel"), text=carets[2].get("text"))
 
 
 def assistant_late():

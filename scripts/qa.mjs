@@ -19384,6 +19384,62 @@ const iphone = await (async () => {
   checks.push([`24 I40: …Add note focuses the row's note editor; Delete, inked amber, deletes the row (delete_node) (${JSON.stringify({ note: i40.note.after, del: i40.delete.calls })})`, i40Tapped(i40.note, "Add note") && i40.note.after.note && i40.note.after.row === "p12-20" && i40.note.after.focusId === "p12-20" && i40.note.after.field === "note" && i40Tapped(i40.delete, "Delete") && i40.delete.tap.tone && i40.delete.calls.some((c) => c.cmd === "delete_node" && c.node === "p12-20")]);
   checks.push([`24 I40: …Paste reads the pasteboard natively (read_pasteboard_text) and puts its text at the caret — one set_text, the row's text with "PASTED" at the caret, the editor still focused (${JSON.stringify({ calls: i40Paste.calls.map((c) => c.cmd), after: i40Paste.after.row })})`, i40Tapped(i40Paste, "Paste") && i40Paste.calls.filter((c) => c.cmd === "read_pasteboard_text").length === 1 && i40Paste.calls.filter((c) => c.cmd === "set_text").length === 1 && i40Paste.calls.some((c) => c.cmd === "set_text" && c.node === "p12-20" && c.text === i40Want) && i40Paste.after.row === "p12-20" && i40Paste.after.editor]);
 
+  // I40, the toolbar's Paste by the rule of every paste into a row (`pasteIntoRow`), each a finger tap on
+  // it with the pasteboard's read answered: the text of two rows copied in PromptFlow (kept through the
+  // app's own `rememberNodeCopy`) goes in as NODES below a bullet, the caret to the pasted row the stub
+  // names, and as its list of text into a prompt; a pairing code — no `paste` event on this route, so
+  // I23's listener never sees it — is refused with the device's own words, and nothing of it is in any
+  // call sent since the tap (the log's among them), LocalStorage or the page.
+  const i40p = {};
+  for (const [k, staged] of [
+    ["nodes", null],
+    ["prompt", { kind: "promptDraft" }],
+    ["code", null],
+  ]) {
+    const pg = await i40Page("p12-20", staged);
+    const before = await pg.evaluate(async (code) => {
+      const { mirror } = await window.__PF_APP_IMPORT("/src/state/mirror.ts");
+      const { nodeCopy, rememberNodeCopy } = await window.__PF_APP_IMPORT("/src/lib/nodeClipboard.ts");
+      const { selectionOffsets } = await window.__PF_APP_IMPORT("/src/lib/caret.ts");
+      const copy = nodeCopy(["p12-10", "p12-11"], mirror);
+      rememberNodeCopy(copy);
+      const board = code ?? copy.text;
+      const pasted = { ...mirror.get("p12-11"), id: "p12-pasted", position: 20 * 1024 + 512 };
+      window.__PF_QA_ANSWER = (cmd) => {
+        if (cmd === "read_pasteboard_text") return board;
+        if (cmd !== "paste_nodes") return undefined;
+        window.__PF_QA_DELTA([{ type: "upsert", node: pasted }], "main");
+        return { newNode: pasted.id, expand: [], moved: false };
+      };
+      const a = document.activeElement;
+      const id = a?.closest?.(".node-row[data-node-id]")?.dataset.nodeId ?? null;
+      return { id, text: id ? (mirror.get(id)?.text ?? null) : null, sel: a?.isContentEditable ? selectionOffsets(a) : null, n: window.__PF_QA_CALLS.length, mode: document.querySelector(".kb-bar")?.dataset.mode ?? null };
+    }, k === "code" ? QA_GOLDEN_CODE : null);
+    const tap = await kbTap(pg, "paste");
+    const out = await pg.evaluate(async (n) => {
+      const { selectionOffsets } = await window.__PF_APP_IMPORT("/src/lib/caret.ts");
+      const calls = window.__PF_QA_CALLS.slice(n);
+      const a = document.activeElement;
+      return {
+        reads: calls.filter((c) => c.cmd === "read_pasteboard_text").length,
+        nodes: calls.filter((c) => c.cmd === "paste_nodes").map((c) => ({ ...c.args, trees: c.args.trees.map((t) => t.text) })),
+        texts: calls.filter((c) => c.cmd === "set_text").map((c) => ({ node: c.args.node, text: c.args.text })),
+        leaked: [JSON.stringify(calls), JSON.stringify({ ...localStorage }), document.documentElement.outerHTML].map((t) => /pfpair/i.test(t)),
+        notice: document.querySelector(".app-notice")?.textContent ?? null,
+        caret: a?.isContentEditable ? selectionOffsets(a) : null,
+      };
+    }, before.n);
+    i40p[k] = { before, tap, ...out, after: await i40State(pg) };
+    await pg.close();
+  }
+  log.i40p = i40p;
+  const i40pRead = (x) => i40Tapped(x, "Paste") && x.reads === 1;
+  const I40_LIST = "- p12-10\n- p12-11";
+  const i40pPrompt = i40p.prompt.before.sel && typeof i40p.prompt.before.text === "string" ? i40p.prompt.before.text.slice(0, i40p.prompt.before.sel.start) + I40_LIST + i40p.prompt.before.text.slice(i40p.prompt.before.sel.end) : null;
+  checks.push([`24 I40: …Paste of nodes copied in PromptFlow pastes NODES below the row — one paste_nodes, no set_text — and the caret goes to the end of the pasted row (${JSON.stringify({ nodes: i40p.nodes.nodes, texts: i40p.nodes.texts, caret: i40p.nodes.caret, after: i40p.nodes.after.row })})`, i40pRead(i40p.nodes) && i40p.nodes.texts.length === 0 && same(i40p.nodes.nodes, [{ target: "p12-20", trees: ["p12-10", "p12-11"], expandedInWindow: true, hideCompleted: false, forceChild: false }]) && i40p.nodes.after.row === "p12-pasted" && i40p.nodes.after.editor && i40p.nodes.caret?.start === "p12-11".length && i40p.nodes.caret?.end === "p12-11".length && i40p.nodes.notice === null]);
+  checks.push([`24 I40: …the same Paste into a PROMPT is the bullet list as text at the caret — one set_text, no paste_nodes (${JSON.stringify({ nodes: i40p.prompt.nodes, texts: i40p.prompt.texts })})`, i40pRead(i40p.prompt) && i40p.prompt.nodes.length === 0 && i40pPrompt !== null && same(i40p.prompt.texts, [{ node: "p12-20", text: i40pPrompt }]) && i40p.prompt.after.row === "p12-20" && i40p.prompt.after.editor]);
+  checks.push([`24 I40: …Paste of a pairing code is REFUSED with the device's own words — no set_text, no paste_nodes, nothing of it in a call, LocalStorage or the page, the editor still focused (${JSON.stringify({ texts: i40p.code.texts.length, nodes: i40p.code.nodes.length, leaked: i40p.code.leaked, notice: i40p.code.notice })})`, i40pRead(i40p.code) && i40p.code.texts.length === 0 && i40p.code.nodes.length === 0 && same(i40p.code.leaked, [false, false, false]) && i40p.code.notice === MOBILE_REFUSAL && i40p.code.after.row === "p12-20" && i40p.code.after.editor]);
+
   // Section 25 (gate 5's printed checklist) fits the spike panel to these same pages.
   return { checks, log, pages: PHONE_PAGES };
 })();
@@ -33428,6 +33484,28 @@ const caretSec = await (async () => {
     const p2 = await caret(pa);
     log.p2 = { pasted: pasted.map((a) => ({ ...a, trees: a.trees.map((t) => t.text) })), sentText, p2 };
     checks.push(["34 P2: ⌘V of those nodes into a bullet row pastes NODES below it (one paste_nodes, nothing typed into the row), and the caret goes to the end of the pasted row", prevented && pasted.length === 1 && pasted[0].target === "kf" && JSON.stringify(pasted[0].trees.map((t) => t.text)) === JSON.stringify(["Alpha", "Bravo", "Charlie"]) && pasted[0].expandedInWindow === true && pasted[0].hideCompleted === false && pasted[0].forceChild === false && sentText.length === 0 && p2.row === "kpasted" && p2.start === 5]);
+    // …and on an iPad page: ⌘V on a hardware keyboard and the edit menu's Paste both arrive as this event.
+    {
+      const pi = await shellPage({ rev: 1, nodes: A_NODES, canUndo: false, canRedo: false }, { width: 1032, height: 1376, idiom: "pad", init: `${APP_IMPORT}${PERSIST}${ANSWERS}window.__QA34_RECS = ${JSON.stringify(Object.fromEntries(A_NODES.map((n) => [n.id, n])))};` });
+      pages.push(pi);
+      await pi.waitForTimeout(250);
+      await pi.evaluate(async () => {
+        const { mirror } = await window.__PF_APP_IMPORT("/src/state/mirror.ts");
+        const { nodeCopy, rememberNodeCopy } = await window.__PF_APP_IMPORT("/src/lib/nodeClipboard.ts");
+        rememberNodeCopy(nodeCopy(["ka", "kc"], mirror));
+        window.__QA34_PASTE = { ...window.__QA34_RECS.kf, id: "kpasted", text: "Alpha", position: 6500 };
+      });
+      await clickRow(pi, "kf");
+      m = await mark(pi);
+      const took = await pasteText(pi, listText);
+      await settle(pi);
+      const nodes = await callsSince(pi, m, "paste_nodes");
+      const texts = await callsSince(pi, m, "set_text");
+      const at = await caret(pi);
+      const platform = await pi.evaluate(() => document.documentElement.dataset.platform ?? null);
+      log.p2m = { platform, took, nodes: nodes.map((a) => ({ ...a, trees: a.trees.map((t) => t.text) })), texts, at };
+      checks.push(["34 P2 (iPad): the same paste event on an iPad page pastes the NODES below the row — one paste_nodes, no text — and the caret goes to the end of the pasted row", platform === "mobile" && took && nodes.length === 1 && nodes[0].target === "kf" && JSON.stringify(nodes[0].trees.map((t) => t.text)) === JSON.stringify(["Alpha", "Charlie"]) && nodes[0].forceChild === false && texts.length === 0 && at.row === "kpasted" && at.start === 5]);
+    }
     // Into a prompt: the list as TEXT.
     await clickRow(pa, "kp");
     m = await mark(pa);
