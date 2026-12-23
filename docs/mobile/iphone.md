@@ -46,7 +46,7 @@ Each key of Phase 3's parity matrix (`src/spike/matrix.ts`, 130 rows across the 
 
 | On the Mac | What it does | On the phone |
 |---|---|---|
-| ⌘[ / ⌘] (and ⌘⇧[ / ⌘⇧]) | Back / Forward | ‹ › in the TopBar; Back also by the swipe from the left edge (Phase 11) |
+| ⌘[ / ⌘] (and ⌘⇧[ / ⌘⇧]) | Back / Forward | ‹ › in the TopBar; Back also by the swipe from the left edge (Phase 11). Each keeps a caret that was there, the keyboard up (`soft-keyboard.md` §13) |
 | ⌘O | zoom into the row the caret is in | the keyboard bar's Zoom in; a tap on the row's bullet |
 | ⌘⇧O | zoom out one level, to the zoomed row's parent or Home | partly: ‹ steps back through the history and Home goes all the way out; no single level out (below the table) |
 | ⌘E / ⌘D; ⌘↑ / ⌘↓ in a row | collapse / expand a node | its chevron, always visible on touch (Phase 11) |

@@ -749,10 +749,10 @@ export function zoomOut() {
   navigate(() => s.drillIn(parent));
 }
 
-/** A move between zoom levels — Back, Forward, Home, ⌘⇧O, a finger's back swipe — that leaves the caret somewhere (Ryan,
- * 2026-12-18: "back/forward should put the cursor somewhere"): in the row it is in, or was last in,
- * when that row is still in view; else in the level it came OUT of — the old zoomed row, or its
- * nearest row in view (Back to the parent lands on the row you were zoomed into); else at the new
+/** A move between zoom levels — Back, Forward, Home, ⌘⇧O, a finger's back swipe — that leaves the caret
+ * somewhere (Ryan, 2026-12-18: "back/forward should put the cursor somewhere"): in the row it is in, or
+ * was last in, when that row is still in view; else in the level it came OUT of — the old zoomed row, or
+ * its nearest row in view (Back to the parent lands on the row you were zoomed into); else at the new
  * level's zoomed row (Forward, or Back into a zoom); else the first row. Resolved against the new
  * view's rows before they render (`previewRows`), so the focus effect brings the row on screen.
  *

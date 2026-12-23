@@ -195,7 +195,8 @@ export const caps: Readonly<{
    * the caret stays, so a finger's tap on the focused row's + or zoom reaches its click — the
    * focused row's controls show only while the row is focused, and the mousedown's focus steal
    * hid them under the finger before its mouseup — and + moves the caret into the new row with
-   * the soft keyboard still up. The Mac's mousedown defocuses, as it always has. */
+   * the soft keyboard still up. Since 2026-12-23 the "+" placeholders too, and the TopBar's ‹ › ⌂ while
+   * a row is being edited (`editLive`). The Mac's mousedown defocuses, as it always has. */
   rowActionsKeepCaret: boolean;
   /** A row's +, zoom and ⋯ sit in ONE pill (Ryan's 2026-12-19 mockup): a fill a step lighter than
    * the page, fully rounded ends, each button its icon with equal padding (the pill's two ends a

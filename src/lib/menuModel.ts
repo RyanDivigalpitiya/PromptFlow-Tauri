@@ -83,8 +83,8 @@ export function trackerMenuRole(action: string): TrackerRole | null | undefined 
 
 /** The keyboard toolbar's Kind picker (Phase 12.1, design-p12 §4.3): Bullet, Checkbox, Prompt,
  * Divider, each the ⌘1–⌘4 key it stands for (`TOOLBAR_KEYS`), dispatched at the row's editor so
- * RowEditor's own `setKindGuarded` runs (⌘4 then clears focus: a divider has no editor). A
- * PAGE-built model — which Phase 2 decided against for a menu with a Mac twin (attack-p2-1 m7);
+ * RowEditor's own `setKindGuarded` runs (⌘4 moves the caret to the row below, else above: a divider has
+ * no editor). A PAGE-built model — which Phase 2 decided against for a menu with a Mac twin (attack-p2-1 m7);
  * this one has no NSMenu twin, so there is no second copy of `menus.rs` to drift. vitest pins it. */
 export const KIND_PICKER = Object.freeze([
   { action: "kind-bulletPoint", label: "Bullet", key: "bullet" },

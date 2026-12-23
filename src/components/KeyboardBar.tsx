@@ -61,8 +61,8 @@ import { topbarScale } from "./TopBar";
 export function KeyboardBar() {
   const kb = useKeyboard();
   const active = useSyncExternalStore(subscribeFocus, activeElementNow);
-  // A row's editor can leave the document with no focus event (⌘4 → a divider, which has no
-  // editor): the focus id changing re-reads the active element.
+  // A row's editor can leave the document with no focus event (its row deleted with none to take the
+  // caret): the focus id changing re-reads the active element.
   const focusId = useWindowState((s) => s.focusId);
   const fontSize = useWindowState((s) => s.fontSize);
   // The keyboard `show` whose entrance has played, so a remount within one keyboard session (focus
