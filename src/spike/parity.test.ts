@@ -267,7 +267,7 @@ describe("step 3.5: every group gates, the matrix points at the code, the parity
     const BEHAVIOURS = [
       "trackpad-pinch", "finger-pinch-behind-an-ask", "globe-delete", "ctrl-enter", "edit-menu-biu", "edit-menu-lists-indent", "edit-menu-font-size",
       "three-finger-undo", "shake", "dictation-lone-newline", "dictation-mixed-newline", "text-replacement", "smart-punctuation", "autocorrect",
-      "auto-capitalisation", "double-space-period", "math-results", "click-caret", "tap-caret", "arrows-across-rows", "caret-moves", "shortcuts-bar",
+      "auto-capitalisation", "double-space-period", "math-results", "click-caret", "tap-caret", "arrows-across-rows", "caret-goes-on", "caret-moves", "shortcuts-bar",
       "hold-cmd-list", "menu-bar-undo-redo", "in-app-menu-keys", "key-repeat", "typing-burst",
     ];
     expect(BEHAVIOURS.filter((b) => !rowOf(`behaviour:${b}`))).toEqual([]);

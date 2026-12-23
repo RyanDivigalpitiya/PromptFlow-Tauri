@@ -17,7 +17,7 @@ const SCRIPT = join(__dirname, "..", "..", "scripts", "sim-phone-check.sh");
 const GATING_FILE = join(__dirname, "..", "..", "docs", "mobile", "phase13-gating.json");
 const PAGES_FILE = join(__dirname, "..", "..", "docs", "mobile", "phase13", "phone-pages.sim.json");
 /** The groups, in run order — the script's ALL_GROUPS (design-p13 §8.2's run order). */
-const ALL = ["plist", "launch", "safe", "topbar", "sheets", "keyboard", "swipe", "touch", "drawer", "pair", "shots"];
+const ALL = ["plist", "launch", "safe", "topbar", "sheets", "keyboard", "caret", "swipe", "touch", "drawer", "pair", "shots"];
 /** Each group's file name (the numbers are names, not the order). */
 const KEY: Record<string, string> = {
   plist: "00-plist",
@@ -31,6 +31,7 @@ const KEY: Record<string, string> = {
   pair: "11-pair",
   shots: "12-shots",
   drawer: "14-drawer",
+  caret: "15-caret",
 };
 
 const dirs: string[] = [];
@@ -93,6 +94,11 @@ describe("docs/mobile/phase13-gating.json", () => {
   it("gates step 13.4's group from C7 on — pair (design-p13 §8.4)", () => {
     const g = JSON.parse(readFileSync(GATING_FILE, "utf8")) as { gating: string[] };
     expect(g.gating).toContain("pair");
+  });
+
+  it("gates the caret rule's group — caret (design-caret §10.3)", () => {
+    const g = JSON.parse(readFileSync(GATING_FILE, "utf8")) as { gating: string[] };
+    expect(g.gating).toContain("caret");
   });
 
   it("gates EVERY group from C9 on — step 13.5, shots among them: no group of the check is record-only (design-p13 §8.4)", () => {

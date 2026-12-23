@@ -23,7 +23,8 @@ the full run later.
                  page's result); typing (§9.5: four gating rows, four informational); actions,
                  format, history (F3's steps through UIKit, F6's WebKit undo, after the store's 2 s
                  text coalescing has passed); caret (↑ / ↓ across rows; ↓ and ↑ with nothing focused
-                 bringing back the caret Escape put away, a typed letter landing there; a MOUSE click
+                 bringing back the caret Escape put away, a typed letter landing there; ⌘4, ⌘⇧E, ⌘Z of
+                 a Return and ⌘O / ⌘[, a letter typed after each landing where the caret rule puts it; a MOUSE click
                  on a static row's character k — aimed and checked as the Phase 10 pointer pass aims —,
                  and an informational finger tap); assistant again, late; clipboard (⇧⌘C's markdown on the
                  simulator's pasteboard, then two rows copied with ⌘C and pasted with ⌘V as NODES);
@@ -651,6 +652,7 @@ def caret_group():
     up = edit_of(dump()).get("focusId")
     step("caret", "↓ moves to the next row, ↑ comes back", nxt is not None and down == nxt and up == leaf, leaf=leaf, next=nxt, down=down, up=up)
     caret_comes_back()
+    caret_goes_on()
     # The mouse click on a static row's character k (§6.1).
     f = next_fixture("caret")
     r = stage_fixture(f)
@@ -700,6 +702,58 @@ def caret_comes_back():
              away.get("focusId") is None and away.get("active") == "body" and back.get("focusId") == leaf and back.get("active") == "editor" and back.get("sel") == at
              and typed.get("focusId") == leaf and typed.get("text") == text + letter and typed.get("domText") == text + letter,
              leaf=leaf, away=[away.get("focusId"), away.get("active")], back=[back.get("focusId"), back.get("active"), back.get("sel")], typed=typed.get("text"), sel=typed.get("sel"))
+
+
+def caret_goes_on():
+    """A key that takes the caret's row away, or zooms: the next letter lands where the caret rule puts it
+    (design-caret §10.3) — ⌘4 (the row below, at its start), ⌘⇧E (the row's root, at its end), ⌘Z of a
+    Return that split the row (the row, at the join), ⌘O then ⌘[ (the row, where the caret was). Typed at
+    once after the read, never clicked: with a hardware keyboard nothing shows a caret that takes no
+    letter. A row the harness did not stage gives its text's length alone, so where the letter went in is
+    read from the caret too."""
+    def lands(name, want, at, text, **evidence):
+        """The caret in row `want` at offset `at`, then a typed Z there: one character more, the caret after it."""
+        e = edit_of(dump())
+        n = e.get("len")
+        sim("text:Z")
+        end = time.time() + 3
+        while True:
+            t = edit_of(dump())
+            if t.get("len") == (n or 0) + 1 or time.time() > end:
+                break
+            time.sleep(0.25)
+        step("caret", name, e.get("focusId") == want and e.get("active") == "editor" and e.get("sel") == [at, at]
+             and t.get("focusId") == want and t.get("len") == (n or 0) + 1 and t.get("sel") == [at + 1, at + 1] and text in (None, t.get("text")),
+             want=want, focus=e.get("focusId"), sel=e.get("sel"), typed_in=t.get("focusId"), len=[n, t.get("len")], text=t.get("text"), **evidence)
+
+    leaf = staged_leaf()["node"]
+    rows = dump().get("rows") or []
+    if leaf not in rows or rows.index(leaf) + 1 >= len(rows):
+        raise Inconclusive("no row below the staged leaf")
+    below = rows[rows.index(leaf) + 1]
+    sim("cmd+4", "sleep:400")
+    lands("⌘4: the row becomes a divider and the next letter goes in at the start of the row below", below, 0, None)
+    sim("backspace", "sleep:200")
+    c = staged_leaf()
+    sim("cmd+shift+e", "sleep:600")
+    lands("⌘⇧E: the caret's row is collapsed away and the next letter goes in at the end of its root", c["parent"], 3, "ctxZ")
+    sim("backspace", "sleep:200")
+    leaf = staged_leaf()["node"]
+    before = dump().get("rows") or []
+    sim("left", "enter", "sleep:400")
+    d = dump()
+    if len(d.get("rows") or []) != len(before) + 1 or edit_of(d).get("focusId") in (None, leaf):
+        raise Inconclusive(f"Return made no new row with the caret in it: {len(before)} → {len(d.get('rows') or [])} rows, focus {edit_of(d).get('focusId')}")
+    sim("cmd+z", "sleep:400")
+    lands("⌘Z of a Return: the row is whole again and the next letter goes in at the join", leaf, 2, "abZc")
+    leaf = staged_leaf()["node"]
+    sim("cmd+o", "sleep:400")
+    zoomed = edit_of(dump())
+    sim("cmd+[", "sleep:400")
+    back = edit_of(dump())
+    if zoomed.get("drill") != leaf or back.get("drill") is not None:
+        raise Inconclusive(f"⌘O and ⌘[ did not zoom in and out: {zoomed.get('drill')}, then {back.get('drill')}")
+    lands("⌘O, then ⌘[: the caret stays in its row through both, and the next letter goes in there", leaf, 3, "abcZ", zoomed_focus=zoomed.get("focusId"))
 
 
 def escape_after_typing():

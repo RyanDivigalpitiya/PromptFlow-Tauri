@@ -18,7 +18,7 @@ import { describe, expect, it } from "vitest";
 const SCRIPT = join(__dirname, "..", "..", "scripts", "sim-phase12-check.sh");
 const GATING_FILE = join(__dirname, "..", "..", "docs", "mobile", "phase12-gating.json");
 /** The groups, in run order — the script's ALL_GROUPS. */
-const ALL = ["launch", "soft-probe", "avoid-frame", "avoid-caret", "toolbar", "undo", "select", "textsel", "hidekey", "return", "probes", "hard"];
+const ALL = ["launch", "soft-probe", "avoid-frame", "avoid-caret", "toolbar", "undo", "select", "textsel", "caret", "hidekey", "return", "probes", "hard"];
 /** A self-test's gating list: every group that may gate (all but the soft probe). */
 const GATING = ALL.filter((g) => g !== "soft-probe");
 /** Nothing inherited but what bash needs: no PF_SIM_*, no SIMCTL_CHILD_*, no ALLOW_REMOTE_SYNC. */
@@ -51,7 +51,7 @@ describe("docs/mobile/phase12-gating.json", () => {
     expect(script).toContain(`ALL_GROUPS=(${ALL.join(" ")})`);
   });
 
-  it("from C9 every group gates but the soft probe, in run order (design-p12 §8.2: launch, the six feature groups, the two record groups — they gate on running to their end — and hard)", () => {
+  it("from C9 every group gates but the soft probe, in run order (design-p12 §8.2: launch, the feature groups, the caret rule's among them, the two record groups — they gate on running to their end — and hard)", () => {
     const g = JSON.parse(readFileSync(GATING_FILE, "utf8")) as { schema: number; gating: string[] };
     expect(g.gating).toEqual(GATING);
   });

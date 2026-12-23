@@ -76,7 +76,9 @@
 # the resize held off (`kb-hold`), so the soft keyboard overlaps the web view as before D12.1, and a
 # finger pan on the TopBar must still not pan the root), avoid-caret (the caret line inside the outline's box and
 # above the keyboard: the last row, a prompt's last line, a note taller than the box), toolbar
-# (12.1), undo (12.5), select (12.3), textsel (12.4), hidekey (gate 4's G4-1: the keyboard's OWN
+# (12.1), undo (12.5), select (12.3), textsel (12.4), caret (design-caret §10.3: a row being edited that a
+# gesture takes away hands caret and keyboard to its neighbour in the same step, and no gesture makes a
+# caret where there was none), hidekey (gate 4's G4-1: the keyboard's OWN
 # hide key ends the edit as Dismiss does, an empty new row pruned), return (informational: the soft keyboard's
 # Return), probes (P1–P6, informational: design-p12 §8.3), and hard LAST (`hwkb:on`; HID keys allowed
 # from here: a hardware keyboard's bar never resizes the page, and the shell clears one that docks —
@@ -103,7 +105,7 @@ set -euo pipefail
 
 # The groups (design-p12 §8.2), in run order. `return` and `probes` are record-only; `soft-probe`
 # never gates (its INCONCLUSIVE makes the run's).
-ALL_GROUPS=(launch soft-probe avoid-frame avoid-caret toolbar undo select textsel hidekey return probes hard)
+ALL_GROUPS=(launch soft-probe avoid-frame avoid-caret toolbar undo select textsel caret hidekey return probes hard)
 RECORD_GROUPS=(return probes)
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -1329,6 +1331,252 @@ g_textsel() {
   until_ok 5 "the toolbar's Bold covers the shifted word in the store" "[ \"\$(bold_of '$id37' | tr -d ' ')\" = \"[\$(echo '$s1' | jq '.start'),\$(echo '$s1' | jq '.end - .start')]\" ]"
 }
 
+# caret — the caret rule by finger (design-caret §10.3; docs/mobile/soft-keyboard.md §13): a row being
+# edited that a gesture takes away hands the caret AND the keyboard to its neighbour in the same step —
+# Kind ▸ Divider, the chevron over the caret, the TopBar's Undo of a Return, a tick under Hide
+# Completed; a bullet, ‹ and the back swipe keep a caret that was there and make none where there was
+# none; a "+" raises the keyboard for its new row, or keeps the one that is up; and the keyboard's own
+# hide key, then ‹ at once, brings nothing back. Each step stages its rows, and reads what came after
+# its own last finger (MARK): the `kb` records, the editor F10 finds active, and one letter typed by a
+# finger on the soft keyboard, read back from the store — a dead caret takes none. The letter's place
+# is proved first, so a letter that goes nowhere later is the app's, not the finger's.
+#
+# Seen to FAIL (2026-12-23, iOS 26.5), each on a scratch build: with the Mac's waits (`caretSameStep`
+# false) the divider, the chevron, Undo, the tick and the "+" with nothing being edited, and with the
+# put-down flag cleared by a finger (the same build) the hide key and ‹; on the app before the rule the
+# divider, the chevron, the swipe, › after Dismiss, Undo, the tick, the bullet and ‹ with a caret. Not
+# yet seen to fail here: the "+" while editing (the older app's run ended before it), and the bullet and
+# ‹ with nothing being edited (their mutant, `caretMakes` true, was built and not run). qa 38 has a
+# mutant for each of those (Q5, Q8).
+LETTER_X=0.3617 # `f` on the iPad's soft keyboard, across its frame…
+LETTER_UP=190   # …and its row's height above the keyboard's bottom, pt: Return's row too (its right end)
+RETURN_X=0.93
+HIDE_THEN_BACK="430 480 530 400" # ms from the hide key's finger lifting to the finger on ‹: the last step's tries
+MARK=0
+# soft_key X UP — a finger on the soft keyboard, X across its own frame (the last soft trace's `raw=`),
+# UP pt above its bottom.
+soft_key() {
+  local line x y
+  line=$(python3 "$H" kb-lines "$LOG" 0 | jq -c '[.[] | select(.soft == 1)] | last // empty')
+  [ -n "$line" ] || inconclusive "no soft keyboard trace to aim a key from"
+  x=$(echo "$line" | jq --argjson f "$1" '(.raw | split(",") | map(tonumber)) as $r | $r[0] + $r[2] * $f')
+  y=$(echo "$line" | jq --argjson u "$2" '(.raw | split(",") | map(tonumber)) as $r | $r[1] + $r[3] - $u')
+  sk "tap:$(python3 "$H" screen-point "$x" "$y" "$(echo "$line" | jq -r '.screen | split(",")[0]')" "$(echo "$line" | jq -r '.screen | split(",")[1]')")" >/dev/null
+}
+# caret_tap RECT HIT [ROW] — a finger at RECT's middle, marked as the step's own.
+caret_tap() {
+  MARK=$(jl_count)
+  tap_at "$(echo "$1" | jq '.x + .w / 2')" "$(echo "$1" | jq '.y + .h / 2')" "$2" "${3:-}"
+}
+glyph_rect() { jq -c --arg id "$1" '[.gest.rows[] | select(.id == $id)][0].glyph // empty' "$BASE/dom.json"; }
+topbar_rect() { jq -c --arg l "$1" '[.phone.topbar.buttons[]? | select(.label == $l)][0].rect // empty' "$BASE/dom.json"; }
+# caret_glyph ID — a finger on row ID's glyph: a bullet zooms in, a checkbox ticks.
+caret_glyph() {
+  local r
+  dump
+  r=$(glyph_rect "$1"); [ -n "$r" ] || inconclusive "row $1's glyph is not on screen"
+  caret_tap "$r" .glyph-slot "$1"
+}
+# caret_back — a finger on the TopBar's ‹.
+caret_back() {
+  local r
+  dump
+  r=$(topbar_rect Back); [ -n "$r" ] || missing "the TopBar's Back"
+  caret_tap "$r" '.topbar-left .bar-btn[title="Back"]'
+}
+# pick_kind LABEL — the keyboard toolbar's Kind, then LABEL in its menu.
+pick_kind() {
+  local m
+  tap_kb kind
+  m=$(jq -c --arg l "$1" 'select(.shell.menu.open) | [.shell.menu.items[] | select(.label == $l)][0] // empty' "$BASE/dom.json")
+  [ -n "$m" ] || missing "the Kind picker's $1 item"
+  caret_tap "$m" '[data-row-actions-menu] [role="menuitem"]'
+}
+# row_name ID — a staged row's name, else "a new row" (one the harness did not stage), "nothing" for none.
+row_name() {
+  case "$1" in null|"") echo nothing ;; *) jq -r --arg id "$1" '[.p12.nodes | to_entries[] | select(.value.id == $id) | .key][0] // "a new row"' "$BASE/dom.json" ;; esac
+}
+# zoomed LABEL ID — the outline is zoomed into ID ("null": not zoomed).
+zoomed() { expect "$1: the outline is zoomed into $(row_name "$2") ($(row_name "$(dj .touch.drill)"))" "[ \"\$(dj .touch.drill)\" = '$2' ]"; }
+# caret_kept LABEL ID SQL [show] — since MARK's finger: the caret in row ID, its editor active; no hide of
+# the keyboard (or, with `show`, a soft keyboard risen), which is up now; and a letter typed on it goes
+# into ID, SQL (a condition on `text`) saying where.
+caret_kept() {
+  local label=$1 id=$2 sql=$3 how=${4:-} hide show evs i got=0
+  sleep 0.8
+  dump
+  hide=$(python3 "$H" kb-since "$(jl)" "$MARK" hide || true); show=$(python3 "$H" kb-since "$(jl)" "$MARK" any soft || true)
+  evs=$(python3 "$H" events "$(jl)" "$MARK")
+  record "$label: the keyboard since the finger $evs; active $(sj .active) in $(row_name "$(dj .shell.editorNode)"), focus $(row_name "$(sj .focusId)")"
+  if [ "$how" = show ]; then
+    expect "$label: a soft keyboard rises for it ($evs)" "[ -n '$show' ] && soft_up"
+  else
+    expect "$label: the keyboard never went down ($evs)" "[ -z '$hide' ] && soft_up"
+  fi
+  expect "$label: the caret in $(row_name "$id") (focus $(row_name "$(sj .focusId)"), $(sj .active) in $(row_name "$(dj .shell.editorNode)"))" "[ \"\$(sj .focusId)\" = '$id' ] && [ \"\$(sj .active)\" = editor ] && [ \"\$(dj .shell.editorNode)\" = '$id' ]"
+  # No keyboard to type on: only a run that goes on after a failed expect gets here.
+  soft_up || { record "$label: no letter typed (no soft keyboard)"; return 0; }
+  soft_key "$LETTER_X" "$LETTER_UP"
+  for i in $(seq 1 12); do
+    sleep 0.25
+    got=$(sq "select count(*) from nodes where id = '$id' and $sql")
+    [ "$got" = 1 ] && break
+  done
+  expect "$label: a letter typed on the soft keyboard is in that row, where the caret was" "[ '$got' = 1 ]"
+}
+# caret_none LABEL — since MARK's finger: no soft keyboard rose and nothing is focused.
+caret_none() {
+  local label=$1 evs
+  sleep 1.2
+  dump
+  evs=$(python3 "$H" events "$(jl)" "$MARK")
+  expect "$label: no keyboard rises ($evs)" "echo '$evs' | jq -e 'all(.phase == \"hide\" or .soft != true)' && ! soft_up"
+  expect "$label: nothing is focused (active $(sj .active), focus $(sj .focusId))" "[ \"\$(sj .active)\" = body ] && [ \"\$(sj .focusId)\" = null ]"
+}
+# caret_rows — a fresh `p12`; ROW_A, ROW_B, ROW_C: three rows in a run, above where the keyboard reaches.
+caret_rows() {
+  stage stage-bottom
+  dump
+  ROW_A=$(node_id p12-16); ROW_B=$(node_id p12-17); ROW_C=$(node_id p12-18)
+  [ -n "$ROW_A" ] && [ -n "$ROW_B" ] && [ -n "$ROW_C" ] || inconclusive "stage-bottom staged no p12-16 … p12-18"
+}
+g_caret() {
+  local r at n0 n1 id mid hid down ms
+  # The letter's place, on a row nothing happens to.
+  caret_rows
+  focus_row p12-17
+  soft_key "$LETTER_X" "$LETTER_UP"
+  sleep 1
+  [ "$(sq "select length(text) from nodes where id = '$ROW_B'")" = 7 ] || inconclusive "the soft keyboard's letter ($LETTER_X across, $LETTER_UP pt up) typed nothing into the row a finger focused"
+  # S1
+  caret_rows
+  focus_row p12-17
+  pick_kind Divider
+  until_ok 5 "Kind ▸ Divider: the row being edited is a divider in the store" "[ \"\$(kind_of '$ROW_B')\" = line ]"
+  caret_kept "Kind ▸ Divider" "$ROW_C" "text like '_p12-18'"
+  # S2, and S7 on what it leaves: p12-17 under a collapsed p12-16.
+  caret_rows
+  focus_row p12-17
+  tap_kb indent
+  until_ok 5 "p12-17 is under p12-16" "[ \"\$(parent_of '$ROW_B')\" = '$ROW_A' ]"
+  dump
+  r=$(jq -c --arg id "$ROW_A" '[.touch.rowControls[] | select(.id == $id)][0].chevron // empty' "$BASE/dom.json")
+  [ -n "$r" ] || missing "p12-16's chevron"
+  caret_tap "$r" .chevron "$ROW_A"
+  caret_kept "the chevron over the caret" "$ROW_A" "text like 'p12-16_'"
+  expect "…and p12-16 is collapsed" "jq -e --arg id '$ROW_A' '.touch.collapsed | index(\$id) != null' '$BASE/dom.json'"
+  caret_glyph "$ROW_A"
+  focus_row p12-17
+  zoomed "the bullet of a collapsed row" "$ROW_A"
+  mid=$(jq '[.phone.outline.rect.y, .phone.strip.rect.y] | add / 2' "$BASE/dom.json")
+  MARK=$(jl_count)
+  sk "fdown:$(R 8 "$mid")" "fmove:$(R 308 "$mid"),250" fup >/dev/null
+  sleep 0.6
+  dump
+  [ "$(dj .touch.drill)" = null ] || inconclusive "the back swipe did not go back (zoomed into $(dj .touch.drill))"
+  caret_kept "the back swipe that hides the row being edited" "$ROW_A" "text like 'p12-16__'"
+  ! soft_up || tap_kb dismiss
+  dump
+  r=$(topbar_rect Forward); [ -n "$r" ] || missing "the TopBar's Forward"
+  caret_tap "$r" null
+  sleep 0.4; dump
+  zoomed "› after Dismiss" "$ROW_A"
+  caret_none "› after Dismiss"
+  # S3
+  caret_rows
+  focus_row p12-17
+  at=$(dj .p12.sel.start); n0=$(sq 'select count(*) from nodes')
+  soft_key "$RETURN_X" "$LETTER_UP"
+  sleep 1.2
+  dump
+  { [ "$(sq 'select count(*) from nodes')" = $((n0 + 1)) ] && [ "$(sj .focusId)" != "$ROW_B" ] && [ "$(sj .active)" = editor ] && soft_up; } || inconclusive "the soft keyboard's Return made no new row with the caret in it (focus $(sj .focusId), $(sj .active))"
+  r=$(djc '.targets[".topbar-right .bar-btn[aria-label=\"Undo\"]"] // empty'); [ -n "$r" ] || missing "the TopBar's Undo"
+  caret_tap "$r" '.topbar-right .bar-btn[aria-label="Undo"]'
+  until_ok 5 "Undo of a Return: the new row is gone" "[ \"\$(sq 'select count(*) from nodes')\" = $n0 ]"
+  caret_kept "Undo of a Return made at $at" "$ROW_B" "length(text) = 7 and substr(text, 1, $at) = substr('p12-17', 1, $at) and substr(text, $((at + 2))) = substr('p12-17', $((at + 1)))"
+  # S4: Hide Completed first (its press ends an edit), then the row made a checkbox and ticked.
+  caret_rows
+  r=$(topbar_rect "Hide completed"); [ -n "$r" ] || missing "the TopBar's Hide completed"
+  caret_tap "$r" null
+  sleep 0.8
+  focus_row p12-17
+  pick_kind Checkbox
+  until_ok 5 "p12-17 is a checkbox" "[ \"\$(kind_of '$ROW_B')\" = checkbox ]"
+  caret_glyph "$ROW_B"
+  until_ok 5 "a finger ticks it" "[ \"\$(done_of '$ROW_B')\" = 1 ]"
+  sleep 1.4
+  caret_kept "a tick under Hide Completed, once the row has gone" "$ROW_C" "text like 'p12-18_'"
+  expect "…and the ticked row is not drawn" "[ -z \"\$(text_rect '$ROW_B')\" ]"
+  # S5
+  caret_rows
+  focus_row p12-17
+  caret_glyph "$ROW_B"
+  caret_kept "a bullet, its row being edited" "$ROW_B" "length(text) = 7"
+  zoomed "a bullet, its row being edited" "$ROW_B"
+  caret_back
+  caret_kept "‹, the row still in view" "$ROW_B" "length(text) = 8"
+  zoomed "‹, the row still in view" null
+  # S9: zoomed into a row with no child, whose one "+" is the bottom one, just under it.
+  caret_rows
+  focus_row p12-17
+  caret_glyph "$ROW_B"
+  sleep 0.6; dump
+  soft_up || { record "no keyboard up for the \"+\" while editing: a finger puts it back"; focus_row p12-17; }
+  n0=$(sq 'select count(*) from nodes')
+  r=$(djc '.targets[".add-child-btn"] // empty'); [ -n "$r" ] || missing "the bottom \"+\""
+  caret_tap "$r" .add-child-btn
+  until_ok 5 "a \"+\" while editing: a row more" "[ \"\$(sq 'select count(*) from nodes')\" = $((n0 + 1)) ]"
+  id=$(sq "select id from nodes where parent = '$ROW_B'")
+  caret_kept "a \"+\" while editing" "$id" "length(text) = 1"
+  # S6
+  caret_rows
+  caret_glyph "$ROW_B"
+  caret_none "a bullet with nothing being edited"
+  zoomed "a bullet with nothing being edited" "$ROW_B"
+  caret_back
+  caret_none "‹ with nothing being edited"
+  zoomed "‹ with nothing being edited" null
+  # S8: the "+" that ends p12's own list.
+  caret_rows
+  n0=$(sq 'select count(*) from nodes'); id=$(node_id p12)
+  r=$(jq -c --arg id "$id" '[.touch.addRows[] | select(.parent == $id)][0].btn // empty' "$BASE/dom.json"); [ -n "$r" ] || missing "the \"+\" that ends p12's list"
+  caret_tap "$r" .add-child-btn
+  until_ok 5 "a \"+\" with nothing being edited: a row more" "[ \"\$(sq 'select count(*) from nodes')\" = $((n0 + 1)) ]"
+  id=$(sq "select id from nodes where parent = '$id' order by position desc limit 1")
+  caret_kept "a \"+\" with nothing being edited" "$id" "length(text) = 1" show
+  # S10, under a reading of no hardware keyboard (as hidekey: the simulator's own always says one, and
+  # with one the page takes the hide for the folio's). The ‹ has to land inside the 600 ms before the
+  # page ends the edit itself, and past the keyboard's own 383 ms slide, during which no finger reaches
+  # the page (measured) — the page says it did (`kb-end`: touched). A finger too early or too late judged
+  # nothing: the rows staged again, a little later each time.
+  trap 'gc_override real >/dev/null 2>&1 || true' EXIT
+  gc_override none || inconclusive "kb-gc-none: no [pf-kb] gc override none line (an older build?)"
+  n1=""
+  for ms in $HIDE_THEN_BACK; do
+    caret_rows
+    focus_row p12-17
+    caret_glyph "$ROW_B"
+    sleep 0.6; dump
+    soft_up || { record "no keyboard up for the hide key: a finger puts it back"; focus_row p12-17; }
+    r=$(topbar_rect Back); [ -n "$r" ] || missing "the TopBar's Back"
+    hid=$(python3 "$H" kb-lines "$LOG" 0 | jq -r --argjson fx "$HIDE_KEY_X" --argjson fy "$HIDE_KEY_Y" '[.[] | select(.soft == 1)] | last | (.raw | split(",") | map(tonumber)) as $r | (.screen | split(",") | map(tonumber)) as $s | "\(($r[0] + $r[2] * $fx) / $s[0]),\(($r[1] + $r[3] * $fy) / $s[1])"')
+    MARK=$(jl_count)
+    sk "tap:$hid" "sleep:$ms" "tap:$(R "$(echo "$r" | jq '.x + .w / 2')" "$(echo "$r" | jq '.y + .h / 2')")" >/dev/null
+    sleep 1.2
+    dump
+    hid=$(python3 "$H" kb-since "$(jl)" "$MARK" hide || true); down=$(python3 "$H" touch-down "$(jl)" "$MARK" || true)
+    n1=$(python3 "$H" first-since "$(jl)" "$MARK" kb-end || true)
+    record "the hide key, then ‹ $ms ms after it: the hide $(echo "${hid:-null}" | jq -c '{t, hw} // null'), the finger on ‹ $(echo "${down:-null}" | jq -c '{t, hit} // null'), kb-end $(echo "${n1:-null}" | jq -c '{t, verdict} // null')"
+    [ -n "$hid" ] || inconclusive "a finger on the keyboard's hide key put no keyboard down"
+    [ "$(echo "${n1:-null}" | jq -r '.verdict // "none"')" != touched ] || break
+  done
+  [ "$(echo "${down:-null}" | jq -r .hit)" = '.topbar-left .bar-btn[title="Back"]' ] && [ "$(echo "${n1:-null}" | jq -r .verdict)" = touched ] || inconclusive "no finger on ‹ landed inside the grace after the hide key"
+  caret_none "the keyboard's own hide key, then ‹ at once"
+  zoomed "the keyboard's own hide key, then ‹ at once" null
+  gc_override real || inconclusive "kb-gc-real: no [pf-kb] gc override real line"
+  trap - EXIT
+}
+
 # hidekey — gate 4's G4-1: the soft keyboard's OWN hide key (the iPad keyboard's bottom-right key).
 # iPadOS puts the keyboard down and leaves the field focused (Ryan's iPad, t 1402727), so the page
 # ends the edit itself, as the toolbar's Dismiss does — a blur after `HIDE_END_GRACE_MS`, so the
@@ -1765,6 +2013,7 @@ body() {
         run_group undo g_undo
         run_group select g_select
         run_group textsel g_textsel
+        run_group caret g_caret
         run_group hidekey g_hidekey
         run_group return g_return
         run_group probes g_probes
