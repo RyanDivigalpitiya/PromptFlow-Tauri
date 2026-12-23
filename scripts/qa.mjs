@@ -34825,6 +34825,25 @@ const mobileCaret = await (async () => {
       checks.push([`38 Q12 (${name}): a finger drops the edited row into a collapsed parent: the caret is still in it, its editor never gone`, same(L.q12.moved, [{ node: "ch", newParent: "cg", after: null }]) && L.q12.at.row === "ch" && L.q12.at.focusId === "ch" && !L.q12.ev.some((e) => e.k === "gone")]);
       await pg.close();
 
+      // Q13 — the iPad's row menu ▸ Delete (the iPhone has no row menu): with nothing being edited, and with the caret
+      // in another row.
+      if (idiom === "pad") {
+        pg = await open38(idiom);
+        L.q13 = [];
+        for (const [id, from] of [["cd", null], ["cc", "ca"]]) {
+          if (from) await tapRow(pg, from);
+          await track(pg);
+          const bb = await pg.locator(`${row38(id)} .node-text-wrap`).first().boundingBox();
+          await pg.mouse.click(bb.x + 20, bb.y + bb.height / 2, { button: "right" });
+          await settle38(pg, 250);
+          await tapSel(pg, '[data-row-actions-menu] [role="menuitem"]:has-text("Delete")', 400);
+          L.q13.push({ at: await caret38(pg), kept: await pg.evaluate(() => window.__OLD === document.activeElement) });
+        }
+        L.q13del = await calls38(pg, "delete_node");
+        checks.push([`38 Q13 (${name}): the row menu's Delete with nothing being edited focuses nothing; with the caret in another row it stays there, in the same editor`, same(L.q13del, [{ node: "cd" }, { node: "cc" }]) && nowhere(L.q13[0].at) && L.q13[1].at.row === "ca" && L.q13[1].kept]);
+        await pg.close();
+      }
+
       // Q14 — the keyboard's own hide key, then a finger inside its grace on the chevron over the caret.
       pg = await open38(idiom);
       await tapRow(pg, "cb21");

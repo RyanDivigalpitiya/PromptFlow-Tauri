@@ -247,11 +247,14 @@ export async function toggleCompleted(
 
 /** Delete a row and put the caret on the row above it — or, with none above (the
  * outline's first row), on the row below it, past its subtree: the caret never vanishes
- * because there was nothing above (Ryan, 2026-12-18). */
+ * because there was nothing above (Ryan, 2026-12-18). On mobile the store's delta has done that by the
+ * answer, if the caret was in the rows that went (`caretOnDeleted`, the same choice of row); a caret in
+ * another row stays there, and with none, none is made. */
 export async function deleteAndFocusPrev(nodeId: string) {
   const prev = neighborNode(nodeId, -1);
   const next = prev ? null : neighborPastSubtree(nodeId, 1);
   await api.deleteNode(nodeId);
+  if (caps.caretSameStep) return;
   const s = ws();
   if (prev) s.focusNode(prev.nodeId, "main", { type: "end" });
   else if (next && mirror.get(next.nodeId)) s.focusNode(next.nodeId, "main", { type: "start" });
@@ -489,9 +492,13 @@ const TEMPLATE_ACTION_PREFIX = "tpl-";
  * freshly filled template is where you start reading anyway.
  *
  * Replacing the existing text is the point: the store makes it ONE undo entry that never
- * coalesces into a typing burst, so ⌘Z restores whatever was there. */
+ * coalesces into a typing burst, so ⌘Z restores whatever was there.
+ *
+ * On mobile only while a row is still being edited at the answer: this focus is after an await, where a
+ * live editor hands its keyboard on and a fresh one starts none. */
 export async function applyTemplate(nodeId: string, templateId: string) {
   await api.applyPromptTemplate(nodeId, templateId);
+  if (!caps.caretMakes && !editLive()) return;
   ws().focusNode(nodeId, "main", { type: "start" });
 }
 

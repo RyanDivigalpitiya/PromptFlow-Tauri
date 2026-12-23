@@ -485,6 +485,35 @@ describe("mobile: a focus never stays on a row nobody draws, and none is made", 
     expect(w.ws().focusId).toBeNull();
   });
 
+  it("a row deleted from its menu: no caret made, one in another row left there, one in it already above", async () => {
+    const w = await open(IPAD);
+    deletes(w);
+    await w.ctl.deleteAndFocusPrev("d");
+    expect(w.ws().focusId).toBeNull();
+    w.draw();
+    w.edit("a", { type: "at", offset: 1 });
+    await w.ctl.deleteAndFocusPrev("c");
+    expect(w.at()).toEqual(["a", { type: "at", offset: 1 }]);
+    w.draw();
+    w.edit("b21");
+    await w.ctl.deleteAndFocusPrev("b21");
+    expect(w.at()).toEqual(["b2", END]);
+  });
+
+  it("a template filled in: no caret made with nothing edited, nor when the edit ends before the answer; a live edit's goes to the prompt's start", async () => {
+    const w = await open(IPAD);
+    await w.ctl.applyTemplate("a", "t");
+    expect(w.ws().focusId).toBeNull();
+    w.edit("a");
+    on.applyPromptTemplate = async () => w.ws().clearFocus();
+    await w.ctl.applyTemplate("a", "t");
+    expect(w.ws().focusId).toBeNull();
+    on = {};
+    w.edit("a");
+    await w.ctl.applyTemplate("a", "t");
+    expect(w.at()).toEqual(["a", START]);
+  });
+
   /** A row's editor holding the focus, the soft keyboard up, then its own hide key. */
   const hideKey = (w: App, id: string) => {
     const ed = document.createElement("div");
@@ -574,6 +603,17 @@ describe("the Mac, unchanged: it waits, and it makes a caret where there was non
     }) as never;
     await w.ctl.addAtBottom();
     expect(w.at()).toEqual(["n", START]);
+  });
+
+  it("a delete and a template with nothing being edited still place one", async () => {
+    const w = await open(MAC);
+    deletes(w);
+    await w.ctl.deleteAndFocusPrev("d");
+    expect(w.at()).toEqual(["c", END]);
+    w.draw();
+    w.ws().clearFocus();
+    await w.ctl.applyTemplate("a", "t");
+    expect(w.at()).toEqual(["a", START]);
   });
 
   it("a zoom and Back put a caret where there was none", async () => {
