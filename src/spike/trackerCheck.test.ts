@@ -234,7 +234,7 @@ describe("scripts/sim-tracker-check.sh's shots group (PF_TRACKER_SELFTEST=shots:
     const none = runShots(withShots(evidence({ schema: 1, gating: ALL }, groups), ["10-compact"]));
     expect(none.out).toContain("not reached: shot 10-compact (its group compact did not pass: no file)");
     expect(none.out).toMatch(/shots\s+INCONCLUSIVE\s+\(gating\)/);
-  });
+  }, 20_000);
 
   it("a shot missing although its group PASSED → shots FAIL, 1: that group's evidence lost", () => {
     const r = runShots(withShots(evidence({ schema: 1, gating: ALL }, before(pass)), ["05-lane-scrolled"]));

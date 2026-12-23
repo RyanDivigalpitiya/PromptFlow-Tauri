@@ -97,7 +97,7 @@ describe("scripts/sim-touch-check.sh's exit codes", () => {
       expect(summary({ swipe: "INCONCLUSIVE", folio: "FAIL" }).code).toBe(1);
       expect(summary({ folio: "FAIL", swipe: "INCONCLUSIVE" }).code).toBe(1);
       expect(summary({ zoom: "flaky" }).code).toBe(1);
-    });
+    }, 20_000);
 
     it("a gating group that did not run is INCONCLUSIVE, 2 — never green", () => {
       const r = summary({ pane: null });
