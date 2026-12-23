@@ -249,13 +249,18 @@ export async function toggleCompleted(
  * outline's first row), on the row below it, past its subtree: the caret never vanishes
  * because there was nothing above (Ryan, 2026-12-18). On mobile the store's delta has done that by the
  * answer, if the caret was in the rows that went (`caretOnDeleted`, the same choice of row); a caret in
- * another row stays there, and with none, none is made. */
+ * another row stays there, and with none, none is made. A blank row it went into is his own doing here, so
+ * leaving that row prunes it as ever: `moveLiveCaret`'s sparing is taken back. */
 export async function deleteAndFocusPrev(nodeId: string) {
   const prev = neighborNode(nodeId, -1);
   const next = prev ? null : neighborPastSubtree(nodeId, 1);
+  const held = caretInSubtree(nodeId);
   await api.deleteNode(nodeId);
-  if (caps.caretSameStep) return;
   const s = ws();
+  if (caps.caretSameStep) {
+    if (held && s.exemptPruneOnce === s.focusId) s.setExemptPruneOnce(null);
+    return;
+  }
   if (prev) s.focusNode(prev.nodeId, "main", { type: "end" });
   else if (next && mirror.get(next.nodeId)) s.focusNode(next.nodeId, "main", { type: "start" });
   else s.clearFocus();
@@ -1015,7 +1020,8 @@ export async function copyBlock(ids: string[]) {
  * replaced (`Store::paste_nodes`). The caret goes to the end of the last pasted row drawn;
  * when none is drawn it stays, and if its row was the replaced one, it goes to the row above
  * (or below) as a prune's would. `focus: false` (the iPhone toolbar's Paste whose editor closed
- * meanwhile) leaves the caret alone, as `deleteBlockAndFocus`'s does. */
+ * meanwhile) leaves the caret alone, as `deleteBlockAndFocus`'s does; so does an edit that ended on mobile
+ * before the answer (a focus made now would start no keyboard). */
 export async function pasteNodesBelow(nodeId: string, trees: ClipNode[], opts: { focus?: boolean } = {}) {
   const s = ws();
   if (!mirror.get(nodeId)) return;
@@ -1029,13 +1035,10 @@ export async function pasteNodesBelow(nodeId: string, trees: ClipNode[], opts: {
     s.hideCompleted,
     isDrillRoot,
   );
-  if (opts.focus === false) {
+  if (opts.focus === false || (!caps.caretMakes && !editLive())) {
     if (out.expand.length > 0) ws().expandMany(out.expand);
     return;
   }
-  // Mobile: the delta that replaced the empty row has already moved the caret to its neighbour
-  // (`caretOnDeleted`). Passing through that row is not leaving it, so a blank one is not pruned.
-  if (caps.caretSameStep && out.newNode && !mirror.get(nodeId) && fallback && ws().focusId === fallback.nodeId) ws().setExemptPruneOnce(fallback.nodeId);
   await applyOut(out, { type: "end" });
   if (!out.newNode && !mirror.get(nodeId) && fallback && mirror.get(fallback.nodeId)) {
     ws().focusNode(fallback.nodeId, "main", fallback === above ? { type: "end" } : { type: "start" });
@@ -1185,11 +1188,18 @@ function besideRule(id: string, drawn: ReadonlySet<string>): { id: string; caret
 
 /** The one place a live caret changes rows on mobile. No row to take it, or a keyboard he has just put away
  * (`editLive`): the focus is cleared, never left on a row that is gone. A menu opened for that row closes
- * with it — the Kind menu sends its key to whatever editor is focused, which is another row now. */
+ * with it — the Kind menu sends its key to whatever editor is focused, which is another row now. A BLANK
+ * row put under the caret so is spared the prune as it leaves: he never went there, and a delete he did not
+ * ask for would sync and empty Redo. (⌫ into one is his: `deleteAndFocusPrev` takes the sparing back.) */
 function moveLiveCaret(gone: string, to: { id: string; caret: CaretIntent } | null): void {
   closeMenusFor(new Set([gone]));
-  if (to === null || !editLive()) ws().clearFocus();
-  else ws().focusNode(to.id, "main", to.caret);
+  if (to === null || !editLive()) {
+    ws().clearFocus();
+    return;
+  }
+  const rec = mirror.get(to.id);
+  if (rec?.text === "" && rec.note === "" && !mirror.hasChildren(to.id)) ws().setExemptPruneOnce(to.id);
+  ws().focusNode(to.id, "main", to.caret);
 }
 
 /** How long a focus may name a row not drawn YET: a store answer can outrun its own delta. */
@@ -1208,9 +1218,11 @@ function endUndrawnFocus(ms: number) {
 
 /** Where the caret goes when its row `id` (still in the outline) stops being drawn. A row hidden
  * because it, or a row it is under, was completed under Hide Completed: the next row, as ⌘Enter
- * does (Ryan's case 4). Any other hide — a collapse (case 3), a move out of view: its nearest drawn
- * ancestor, the row that was collapsed. Else the row above it, else below. `from` is the rows it was last
- * drawn in, `drawn` the focusable rows of the view without it. */
+ * does (Ryan's case 4). Only rows BELOW the zoomed one count: that row is always drawn and those
+ * above it are never asked, so their completion hides nothing. Any other hide — a collapse (case 3),
+ * a move out of view: its nearest drawn ancestor, the row that was collapsed. Else the row above it,
+ * else below. `from` is the rows it was last drawn in, `drawn` the focusable rows of the view without
+ * it. */
 function lostRowTarget(id: string, from: readonly RenderRow[], drawn: ReadonlySet<string>): { id: string; caret: CaretIntent } | null {
   const s = ws();
   const at = from.findIndex((r) => r.kind === "node" && r.nodeId === id);
@@ -1222,7 +1234,9 @@ function lostRowTarget(id: string, from: readonly RenderRow[], drawn: ReadonlySe
     return null;
   };
   const done = (n: string) => mirror.get(n)?.isCompleted === true && !s.keepVisible.has(n);
-  const hiddenByDone = s.hideCompleted && (done(id) || mirror.ancestors(id).some(done));
+  const chain = mirror.ancestors(id); // outermost first
+  const under = s.drill === null ? chain : chain.slice(chain.indexOf(s.drill) + 1);
+  const hiddenByDone = s.hideCompleted && (done(id) || under.some(done));
   if (hiddenByDone) {
     const next = scan(1);
     if (next) return { id: next, caret: { type: "end" } };
@@ -1269,6 +1283,12 @@ export function caretOnDeleted(ids: ReadonlySet<string>, prior?: ReadonlyMap<str
       }
     }
   }
+  if (target === null && live !== null && at >= 0 && caps.caretSameStep) {
+    // No other row on screen could take it, but this same delta may have put some there: nodes pasted over
+    // the only row in view, or that paste undone. In its commit the first of them does; a focus at the
+    // command's answer would find no edit left, and start no keyboard.
+    target = previewRows({}).find(ok)?.nodeId ?? null;
+  }
   if (target === null) {
     lastCaret = null;
     return;
@@ -1285,7 +1305,7 @@ export function caretOnDeleted(ids: ReadonlySet<string>, prior?: ReadonlyMap<str
   if (caps.caretSameStep) {
     // Here and now, before the window state forgets the row: the commit that takes it away focuses its
     // neighbour, and a gesture that awaited this delete finds the caret there. A paste over an empty row
-    // moves it on to the pasted one (`pasteNodesBelow`, which spares a blank neighbour the prune).
+    // moves it on to the pasted one (`pasteNodesBelow`).
     moveLiveCaret(live, { id: target, caret });
     return;
   }

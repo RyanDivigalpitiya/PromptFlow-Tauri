@@ -52,6 +52,9 @@ const rec = (id: string, parent: string | null, position: number, text: string, 
 });
 const TREE = () => [rec("a", null, 0, "Alpha"), rec("b", null, 1024, "Bravo"), rec("b1", "b", 0, "one"), rec("b2", "b", 1024, "two"), rec("b21", "b2", 0, "deep"), rec("c", null, 2048, "Charlie", { kind: "checkbox" }), rec("d", null, 3072, "Delta")];
 
+/** x, completed, under a completed top › q › c · r : what a zoom into a ticked project looks like. */
+const DONE_ZOOM = () => [rec("top", null, 0, "Top", { isCompleted: true }), rec("x", "top", 0, "Project", { isCompleted: true }), rec("q", "x", 0, "Quebec"), rec("c", "q", 0, "Charlie"), rec("r", "x", 1024, "Romeo")];
+
 let off: () => void = () => {};
 /** A window of the app under `stamps`, its modules fresh (the caps are read once, at load), wired as App
  * wires it, showing `nodes`. */
@@ -170,6 +173,22 @@ describe("mobile: the caret moves in the same step as the change that takes its 
     expect(w.at(), "a ticked parent of the caret's row").toEqual(["d", END]);
   });
 
+  it("zoomed into a COMPLETED row under Hide Completed: a collapse over the caret goes to the collapsed row, whatever the zoomed row and those above it are; a tick inside the zoom, to the next row", async () => {
+    const w = await open(IPAD, DONE_ZOOM());
+    w.ws().setHideCompleted(true);
+    w.ws().drillIn("x");
+    w.draw();
+    w.edit("c");
+    w.ctl.toggleCollapse("q");
+    expect(w.at()).toEqual(["q", END]);
+    w.draw();
+    w.ctl.toggleCollapse("q");
+    w.draw();
+    w.edit("c");
+    w.store.send([w.store.up("q", { isCompleted: true })], "sync");
+    expect(w.at(), "hidden by completion").toEqual(["r", END]);
+  });
+
   it("a divider: the row below at its start; the last row, the one above at its end; the only row, no caret", async () => {
     const w = await open(IPAD);
     kindFlips(w);
@@ -279,6 +298,81 @@ describe("mobile: the caret moves in the same step as the change that takes its 
     await settle();
     expect(cmds("deleteNode")).toEqual([]);
     expect(w.ws().exemptPruneOnce, "spent, not left behind").toBeNull();
+  });
+
+  it("a BLANK row the caret is put into by an undo (or a divider above it) is not pruned as it leaves; one he backspaced into is", async () => {
+    const blank = () => [rec("a", null, 0, "Alpha"), rec("x", null, 1024, ""), rec("e", null, 2048, ""), rec("d", null, 3072, "Delta")];
+    const w = await open(IPAD, blank());
+    deletes(w);
+    w.edit("e");
+    w.store.send([w.store.del("e")], "undo");
+    expect(w.at()).toEqual(["x", END]);
+    w.draw();
+    w.ws().clearFocus();
+    await settle();
+    expect(cmds("deleteNode"), "a delete nobody asked for would sync and empty Redo").toEqual([]);
+    expect(w.ws().exemptPruneOnce, "once").toBeNull();
+    kindFlips(w);
+    w.edit("a");
+    await w.ctl.convertToDivider("a");
+    expect(w.at()).toEqual(["x", START]);
+    w.draw();
+    // Another row deleted from its menu meanwhile: the caret did not move, and the blank row is still spared.
+    await w.ctl.deleteAndFocusPrev("d");
+    w.ws().clearFocus();
+    await settle();
+    expect(cmds("deleteNode")).toEqual([["d"]]);
+    const b = await open(IPAD, blank());
+    deletes(b);
+    sent.length = 0;
+    b.edit("e");
+    await b.ctl.deleteAndFocusPrev("e");
+    expect(b.at()).toEqual(["x", END]);
+    b.draw();
+    b.ws().clearFocus();
+    await settle();
+    expect(cmds("deleteNode"), "⌫ into it, then away: pruned, as on the Mac").toEqual([["e"], ["x"]]);
+  });
+
+  it("nodes pasted over the ONLY row in view: a pasted row takes the caret in the delta's commit, the last one at the answer; its undo gives it back", async () => {
+    const w = await open(IPAD, [rec("h", null, 0, "done", { isCompleted: true }), rec("e", null, 1024, "")]);
+    w.ws().setHideCompleted(true);
+    on.pasteNodes = (async () => {
+      w.store.send([{ type: "upsert", node: rec("n1", null, 1100, "One") }, { type: "upsert", node: rec("n2", null, 1200, "Two") }, w.store.del("e")]);
+      expect(w.at(), "never a moment with nothing focused").toEqual(["n1", END]);
+      w.draw();
+      return { newNode: "n2", expand: [], moved: false };
+    }) as never;
+    w.edit("e");
+    await w.ctl.pasteNodesBelow("e", []);
+    expect(w.at()).toEqual(["n2", END]);
+    w.draw();
+    w.store.send([w.store.del("n1"), w.store.del("n2"), { type: "upsert", node: rec("e", null, 1024, "") }], "undo");
+    expect(w.at()).toEqual(["e", END]);
+  });
+
+  it("…but none is made: the zoomed row deleted, a deleted row that was never drawn, and an edit that ended before a paste's answer", async () => {
+    const w = await open(IPAD);
+    w.ws().drillIn("b2");
+    w.draw();
+    w.edit("b21");
+    w.store.send([w.store.del("b21"), w.store.del("b2")], "sync");
+    expect(w.ws().focusId).toBeNull();
+    const n = await open(IPAD);
+    n.ws().focusNode("n", "main", START as never);
+    n.store.send([n.store.del("n")], "sync");
+    expect(n.ws().focusId).toBeNull();
+    const p = await open(IPAD);
+    on.pasteNodes = (async () => {
+      p.store.send([{ type: "upsert", node: rec("n", "b2", 2048, "Pasted") }]);
+      p.ws().clearFocus(); // he put the keyboard down meanwhile
+      return { newNode: "n", expand: ["b2"], moved: false };
+    }) as never;
+    p.ws().setCollapsed("b2", true);
+    p.draw();
+    p.edit("a");
+    await p.ctl.pasteNodesBelow("a", []);
+    expect([p.ws().focusId, p.ws().collapsed.has("b2")]).toEqual([null, false]);
   });
 
   it("a menu opened for the row that goes closes with it (a hide: MenuHost sees only deletes); one for another row stays", async () => {
@@ -576,6 +670,18 @@ describe("the Mac, unchanged: it waits, and it makes a caret where there was non
     expect(w.ws().focusId).toBe("b21");
     vi.advanceTimersByTime(1);
     expect(w.at()).toEqual(["b", END]);
+  });
+
+  it("…and zoomed into a COMPLETED row under Hide Completed, to the collapsed row, not the one after it (Ryan's case 3)", async () => {
+    const w = await open(MAC, DONE_ZOOM());
+    w.ws().setHideCompleted(true);
+    w.ws().drillIn("x");
+    w.draw();
+    w.edit("c");
+    w.ctl.toggleCollapse("q");
+    w.draw();
+    vi.advanceTimersByTime(40);
+    expect(w.at()).toEqual(["q", END]);
   });
 
   it("a delete moves it a task later; a divider at the store's answer", async () => {
