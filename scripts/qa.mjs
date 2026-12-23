@@ -34492,6 +34492,8 @@ const mobileCaret = await (async () => {
       if (cmd === "set_kind") return window.__PF_QA_DELTA([window.__UP(a.node, { kind: a.kind })], "main"), later();
       if (cmd === "delete_node") return window.__PF_QA_DELTA(window.__DEL(a.node), "main"), later();
       if (cmd === "undo" && window.__UNDO) return window.__PF_QA_DELTA(window.__UNDO, "undo"), later();
+      // Some ms on, as over the real IPC: whatever reads the mirror in the meantime does not see the text yet.
+      if (cmd === "set_text") return new Promise((r) => setTimeout(() => (M().get(a.node) && window.__PF_QA_DELTA([window.__UP(a.node, { text: a.text })], "main"), r({ newNode: null, expand: [], moved: true })), 30));
       if (cmd === "move_node_to") return window.__PF_QA_DELTA([window.__UP(a.node, { parent: a.newParent, position: -1024 })], "main"), later({ expand: a.newParent ? [a.newParent] : [] });
       if (cmd === "append_child" || cmd === "append_root") {
         const rec = { ...M().get("ca"), id: `cnew${(window.__N = (window.__N ?? 0) + 1)}`, parent: a.parent ?? null, text: "", position: 90000 + window.__N };
@@ -34564,6 +34566,27 @@ const mobileCaret = await (async () => {
     await settle38(pg);
   };
   const downs = (ev) => ev.filter((e) => e.k === "down").map((e) => e.prevented);
+  /** An input method at work in the live editor: `text` after what stands there, still marked — or, with `end`, committed. */
+  const compose38 = async (pg, text, end = false) => {
+    await pg.evaluate(
+      ({ text, end }) => {
+        const ed = document.activeElement;
+        const say = (type, data) => ed.dispatchEvent(new CompositionEvent(type, { bubbles: true, data }));
+        say("compositionstart", "");
+        say("compositionupdate", text);
+        const w = document.createTreeWalker(ed, NodeFilter.SHOW_TEXT);
+        let last = null;
+        while (w.nextNode()) last = w.currentNode;
+        if (last) last.nodeValue += text;
+        else ed.prepend(text);
+        ed.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertCompositionText", data: text, isComposing: true }));
+        if (end) say("compositionend", text);
+      },
+      { text, end },
+    );
+    await shellFrames(pg);
+  };
+  const texts38 = async (pg) => (await calls38(pg, "set_text")).map((a) => [a.node, a.text]);
   const wsDo38 = async (pg, fn) => {
     await pg.evaluate((fn) => new Function("s", fn)(window.__W.getState()), fn);
     await settle38(pg, 200);
@@ -34894,6 +34917,43 @@ const mobileCaret = await (async () => {
       L.q15 = { at: await caret38(pg), pasted: (await calls38(pg, "paste_nodes")).length, deleted: await calls38(pg, "delete_node"), blank: await pg.evaluate(() => !!window.__M.get("cx")) };
       checks.push([`38 Q15 (${name}): copied nodes pasted over an EMPTY row under a blank one: the caret in the pasted row, and the blank row still there (no delete_node)`, L.q15.pasted === 1 && at(L.q15.at, "cpasted", 5) && L.q15.blank && same(L.q15.deleted, [])]);
       await pg.close();
+
+      // Q16 — a move in the MIDDLE of a composition (Japanese, Chinese, a dead key): the press no longer blurs, so no
+      // `compositionend` reaches the row whose editor the commit takes away. Its text is saved all the same, and the
+      // row can be edited again.
+      pg = await open38(idiom, { nodes: [...NODES38, node("ce", null, 3584, "", "bulletPoint")] });
+      await edit38(pg, "ca");
+      await compose38(pg, "にほん");
+      const held = await texts38(pg);
+      await tapSel(pg, ".bottom-add .add-child-btn", 300);
+      L.q16 = { held, moved: await caret38(pg), sent: await texts38(pg) };
+      await edit38(pg, "ca");
+      L.q16.shown = await pg.evaluate(() => document.activeElement.textContent);
+      await pg.keyboard.type("x");
+      await settle38(pg);
+      L.q16.again = await texts38(pg);
+      checks.push([`38 Q16 (${name}): a "+" in the middle of a composition: nothing sent while it runs, what stood in the row saved by ONE set_text as the caret leaves it, and the row shows it and sends its next letter`, same(held, []) && L.q16.moved.row === "cnew1" && same(L.q16.sent, [["ca", "Alphaにほん"]]) && L.q16.shown === "Alphaにほん" && same(L.q16.again.slice(1), [["ca", "Alphaにほんx"]])]);
+      // …the first word of an EMPTY row: the prune sees the row empty until the store has answered.
+      await edit38(pg, "ce");
+      await compose38(pg, "日本");
+      await tapSel(pg, `${row38("cb")} .glyph-slot`, 300);
+      L.q16e = { at: await caret38(pg), sent: (await texts38(pg)).slice(2), deleted: await calls38(pg, "delete_node"), text: await pg.evaluate(() => window.__M.get("ce")?.text ?? null) };
+      checks.push([`38 Q16 (${name}): …the first word of an EMPTY row, a finger on another row's bullet: saved, and the row not pruned`, L.q16e.at.drill === "cb" && same(L.q16e.sent, [["ce", "日本"]]) && L.q16e.deleted.every((d) => d.node !== "ce") && L.q16e.text === "日本"]);
+      // …one that ENDED before the tap was sent at its end, and nothing more is; a row deleted in the middle of one sends nothing.
+      await wsDo38(pg, "s.goHome()");
+      await edit38(pg, "cd");
+      await compose38(pg, "語", true);
+      L.q16n = { end: (await texts38(pg)).slice(3) };
+      await settle38(pg, 100);
+      await tapSel(pg, ".bottom-add .add-child-btn", 300);
+      L.q16n.after = (await texts38(pg)).slice(3);
+      await edit38(pg, "ch");
+      await compose38(pg, "語");
+      await pg.evaluate(() => window.__PF_QA_DELTA(window.__DEL("ch"), "sync"));
+      await settle38(pg, 300);
+      L.q16n.deleted = (await texts38(pg)).slice(3);
+      checks.push([`38 Q16 (${name}): …a composition that ended before the tap is sent once, at its end; a row deleted on another device in the middle of one sends nothing`, same(L.q16n, { end: [["cd", "Delta語"]], after: [["cd", "Delta語"]], deleted: [["cd", "Delta語"]] })]);
+      await pg.close();
     }
     // Q6 — the desktop's ‹ › ⌂ are as they were: `disabled`, no handler on their press (section 35's F4 presses one).
     const mac = await b.newPage({ viewport: { width: 1100, height: 760 }, deviceScaleFactor: 1, colorScheme: "dark" });
@@ -34903,6 +34963,22 @@ const mobileCaret = await (async () => {
     await mac.waitForSelector(".node-row", { timeout: 15000 });
     log.mac = await mac.evaluate(() => ["Back", "Forward", "Home"].map((t) => document.querySelector(`.topbar .bar-btn[title="${t}"]`)).map((b) => [b.disabled, b.getAttribute("aria-disabled")]));
     checks.push(["38 Q6 (desktop): ‹ › ⌂ with nowhere to go keep the disabled attribute and say no aria-disabled", same(log.mac, [[true, null], [true, null], [true, null]])]);
+    // Q16 — the editor is the Mac's too: a composition that ends is sent as ever, once, and one that a click on another
+    // row cuts off is saved.
+    const click38 = async (id) => {
+      const bb = await mac.locator(`${row38(id)} .node-text-wrap`).first().boundingBox();
+      await mac.mouse.click(bb.x + 12, bb.y + bb.height / 2);
+      await settle38(mac, 200);
+    };
+    await click38("cd");
+    await compose38(mac, "語", true);
+    const macEnd = await texts38(mac);
+    await click38("ca");
+    const macAfter = await texts38(mac);
+    await compose38(mac, "語");
+    await click38("cb1");
+    log.mac16 = { end: macEnd, after: macAfter, cut: (await texts38(mac)).slice(macAfter.length) };
+    checks.push(["38 Q16 (desktop): a composition that ends is one set_text at its end and nothing as the row is left; one cut off by a click on another row is saved", same(log.mac16, { end: [["cd", "Delta語"]], after: [["cd", "Delta語"]], cut: [["ca", "Alpha語"]] })]);
     ranToEnd = true;
   } catch (err) {
     log.aborted = String(err?.stack ?? err).slice(0, 600);

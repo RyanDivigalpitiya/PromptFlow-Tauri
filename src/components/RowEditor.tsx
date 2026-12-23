@@ -517,6 +517,24 @@ export const RowEditor = memo(function RowEditor(p: RowEditorProps) {
     return () => document.removeEventListener("selectionchange", onSelection);
   }, [p.isFocused]);
 
+  // A focus session can end in the middle of a composition: the commit that moves the focus — a "+", a
+  // chevron over the caret, a delta — takes this editor out of the page with no blur before it, so its
+  // `compositionend` never comes here. What stood in the editor is then saved as that end would have saved
+  // it, and the flag is cleared, or the row's next edit would send nothing and answer no key. A composition
+  // that has ended leaves nothing to do here. A LAYOUT cleanup: it runs before the seeding effect above
+  // drops the session's runs. The editor is out of the page by then, so its element is kept from the
+  // session's start.
+  const saveComposed = useRef<((ed: HTMLElement) => void) | null>(null);
+  useLayoutEffect(() => {
+    const ed = edRef.current;
+    if (!p.isFocused || !ed) return;
+    return () => {
+      if (!composing.current) return;
+      composing.current = false;
+      if (mirror.get(p.nodeId)) saveComposed.current?.(ed); // a deleted row's text has nowhere to go
+    };
+  }, [p.isFocused, p.nodeId]);
+
   if (!rec) return null;
 
   const send = (text: string) => {
@@ -633,8 +651,18 @@ export const RowEditor = memo(function RowEditor(p: RowEditorProps) {
     send(value);
   };
 
-  // Only the live editor's: a static row (thousands of them) attaches no claim.
-  if (p.isFocused)
+  // Only the live editor's: a static row (thousands of them) attaches no claim, and the session's last
+  // render is the one its end saves by.
+  if (p.isFocused) {
+    saveComposed.current = (ed) => {
+      const prev = local ?? rec.text;
+      const next = serializeEditor(ed);
+      if (next === prev) return;
+      carryRuns(prev, next, (ranges) => adjustRangesAt(ranges, prev, next, { caret: null }));
+      // The prune of an empty row left behind reads the mirror, where this text has not arrived yet.
+      if (mirror.get(p.nodeId)?.text === "") useWindowState.getState().setExemptPruneOnce(p.nodeId);
+      send(next);
+    };
     editOps.current = {
       style: (which) => {
         const el = edRef.current;
@@ -644,6 +672,7 @@ export const RowEditor = memo(function RowEditor(p: RowEditorProps) {
       insertModel: insertText,
       composing,
     };
+  }
 
   const selectedRaw = (): string => {
     const el = edRef.current;
