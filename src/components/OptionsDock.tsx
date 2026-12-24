@@ -13,19 +13,20 @@ import { Toggle } from "./toggles/Toggle";
  * pt.css's `.pm-dock` … `.pm-opt`, ported in ProjectTracker.css). It sits in Presentation Mode's bottom area
  * (`.pm-bottom`, ProjectTracker.tsx), mounted only while presenting, and it starts closed at every entry.
  *
- * At rest it is three bare dots — no border, no fill. A click or a tap on them opens the row of the two
- * switches, SHOW CURRENT MARKER and AUTO-COLLAPSE OTHER CHEVRONS: the row opens from zero width (grid columns
+ * At rest it is three bare dots — no border, no fill. A mouse coming onto them (Ryan, 2026-12-23), a click or
+ * a tap opens the row of the two switches, SHOW CURRENT MARKER and AUTO-COLLAPSE OTHER CHEVRONS: the row opens from zero width (grid columns
  * 0fr → 1fr) with its content centred in the clip, so it grows outwards from where the dots were, while the
  * dots fade and stretch (scaleX 2.4), all on one clock, 500 ms of cubic-bezier(0.16, 1, 0.3, 1), the same
  * both ways. The dock is 44 / 14 em tall in both states, so nothing above it moves.
  *
  * How it closes depends on what opened it, read at the dots' pointerdown (WebKit's click is a `mouse`
- * PointerEvent whatever pressed, so the click cannot say): a MOUSE (a trackpad's pointer too) leaving the dock
+ * PointerEvent whatever pressed, so the click cannot say): a MOUSE, whether it hovered or clicked (a trackpad's pointer too) leaving the dock
  * closes it; opened by a finger, a pen or a key (a click with no pointer before it), which have no hover, a
  * press anywhere outside the dock closes it as well (D19) — the mockup's scrim (`.pm-dockscrim`, a fixed layer
  * under the dock), which takes that press, so it does nothing else. Decided
  * here: Escape closes an open dock too, prevented in capture, so Presentation Mode's own Esc stands down (the
- * first Esc closes the dock, the next leaves Presentation Mode), as with the PROJECTS menu.
+ * first Esc closes the dock, the next leaves Presentation Mode), as with the PROJECTS menu — and it stays closed
+ * under a mouse that has not moved off it: the dots coming back beneath the pointer are not the pointer coming to them.
  *
  * The switches follow the SPARC Design System: its Toggle (`toggles/Toggle.tsx`, adopted at 3d02d33 in step
  * 5.7), the plain track with no on colour, 36 × 20 at the tracker's em (D17). Each is bound to the window's
@@ -42,6 +43,9 @@ export const OptionsDock = memo(function OptionsDock({ showMarker, autoCollapse 
   const pressedBy = useRef<string | null>(null);
   const open = state.open;
   const shut = () => setState({ open: false, touch: false });
+  /** Escape closed the row under the mouse: hovering opens nothing until it has left the dock. */
+  const escaped = useRef(false);
+  const dockRef = useRef<HTMLDivElement>(null);
 
   // Escape, while it is open: closes it, and is Presentation Mode's no longer (prevented, in capture — every
   // window bubble listener, Presentation Mode's Esc among them, sees it prevented).
@@ -50,12 +54,17 @@ export const OptionsDock = memo(function OptionsDock({ showMarker, autoCollapse 
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== "Escape" || e.defaultPrevented || e.isComposing || e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return;
       e.preventDefault();
+      escaped.current = dockRef.current?.matches(":hover") ?? false;
       setState({ open: false, touch: false });
     };
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
   }, [open]);
 
+  const onDotsEnter = (e: React.PointerEvent) => {
+    // A row a finger opened keeps its scrim when a stray mouse event follows the tap (an iPad with a trackpad).
+    if (e.pointerType === "mouse" && !escaped.current) setState((s) => (s.open ? s : { open: true, touch: false }));
+  };
   const onDotsDown = (e: React.PointerEvent) => {
     pressedBy.current = e.pointerType;
   };
@@ -68,7 +77,9 @@ export const OptionsDock = memo(function OptionsDock({ showMarker, autoCollapse 
   // The mockup's dockLeave: a MOUSE leaving the dock closes it, whatever opened it (a finger's pointerleave,
   // which follows its lift, is no leave).
   const onLeave = (e: React.PointerEvent) => {
-    if (e.pointerType === "mouse" && open) shut();
+    if (e.pointerType !== "mouse") return;
+    escaped.current = false;
+    if (open) shut();
   };
   const flipMarker = () => useWindowState.getState().updateTracker((v) => setShowMarker(v, !v.present.showMarker));
   const flipAuto = () => useWindowState.getState().updateTracker((v) => setAutoCollapse(v, !v.present.autoCollapse));
@@ -79,8 +90,8 @@ export const OptionsDock = memo(function OptionsDock({ showMarker, autoCollapse 
         // A finger has no hover: after a tap (or a key) opened the row, a press anywhere outside closes it.
         <button ref={tapRegionRef} type="button" className="pm-dockscrim" tabIndex={-1} aria-label="Hide the presentation options" onClick={shut} />
       ) : null}
-      <div className={"pm-dock" + (open ? " pm-open" : "")} onPointerLeave={onLeave}>
-        <button type="button" className="pm-dots" tabIndex={-1} aria-label="Presentation options" aria-expanded={open} onPointerDown={onDotsDown} onClick={onDotsClick}>
+      <div ref={dockRef} className={"pm-dock" + (open ? " pm-open" : "")} onPointerLeave={onLeave}>
+        <button type="button" className="pm-dots" tabIndex={-1} aria-label="Presentation options" aria-expanded={open} onPointerEnter={onDotsEnter} onPointerDown={onDotsDown} onClick={onDotsClick}>
           <i />
           <i />
           <i />

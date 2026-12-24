@@ -78,7 +78,10 @@ cd src-tauri && cargo test  # store tests (mutations, undo, archive round-trip)
 | ⌘B | Bold the selected text (stored as bold runs) |
 | ⌘⇧F | Highlight (accent + focus-pane membership) |
 | ⌘⇧N | Edit the node's note |
+| ⌘↑ / ⌘↓ | Move the cursor to the first / last row of the list it is in |
+| ⌘E / ⌘D | Collapse / expand the row the cursor is in |
 | ⌥⇧F | Toggle the focus pane |
+| ⌘⇧P | Enter / leave Presentation Mode |
 | ⇧↑ / ⇧↓ at a boundary line | Grow a node selection; shift-click extends it |
 | ⌘⇧D / ⌘⇧E | Expand all / collapse all (per window) |
 | ⌘= / ⌘− / ⌘0 | Text size (per window) |
@@ -99,8 +102,8 @@ On the Mac and the iPad, a pane above the outline draws your projects as lanes: 
 
 - **Make a project**: open the ⋯ menu of a top-level row and choose **Make Project**. Then open the ⋯ menu of one of its children and choose **Make Stage**. Every child of a stage (other than a divider line) is a phase from then on, numbered PHASE 1, 2, 3… in each stage. A row under a stage that should not be a phase: ⋯ ▸ **Remove Phase** (**Make Phase** puts it back). **Remove Project** and **Remove Stage** undo a promotion.
 - **In the outline** a project, stage or phase row shows a small PROJECT, STAGE 2 or PHASE 3 tag before its text, and its text turns bold (one ⌘Z undoes the promotion and the bold together; ⌘B un-bolds it as usual). Move a row out of its project or stage and its tag goes; move it back and it returns.
-- **The pane** shows whenever at least one project exists (on the iPad, in a window at least 700 points wide). Each project has its name and a caret that folds its lane away; each stage has its name; each phase is a chevron, green with a tick once its row is completed in the outline. Click a chevron to open it and read its title, and click it again (off the title) to close it. Click a project's name, a stage's name or an open phase's title to rename it right there; Enter or Esc finishes. Drag the line under the pane to make it taller or shorter (on the Mac the line appears when the pointer is near it). Which chevrons are open, which projects are folded and the pane's height are remembered per window.
-- **Presentation Mode**: the Play button in the top bar fills the window with the lanes, for showing them to someone; nothing can be edited there. **PROJECTS (N VISIBLE)** at the top chooses which projects show. A click on a project's title folds it. The three dots at the bottom open two switches: **SHOW CURRENT MARKER** draws an orange marker under each project's current phase (its first unfinished one), which you can drag to another phase, and **AUTO-COLLAPSE OTHER CHEVRONS** closes the other chevrons whenever you open one. Play again, or Esc, leaves, and the outline is exactly as you left it.
+- **The pane** shows whenever at least one project exists (on the iPad, in a window at least 700 points wide). Each project has its name and a caret that folds its lane away; each stage has its name; each phase is a chevron, green with a tick once its row is completed in the outline. Click a chevron to open it and read its title, and click it again (off the title) to close it. Click a project's name, a stage's name or an open phase's title to rename it right there; Enter or Esc finishes. Drag the handle under the pane to make it taller or shorter, all the way up to hide it; a double-click on the handle hides it at once, and dragging it down brings the pane back. Which chevrons are open, which projects are folded and the pane's height are remembered per window.
+- **Presentation Mode**: the Play button in the top bar (or ⌘⇧P) fills the window with the lanes, for showing them to someone; nothing can be edited there. **PROJECTS (N VISIBLE)** at the top chooses which projects show, Unselect All hiding them all at once. A click on a project's title folds it; on the Mac the small arrows after its caret collapse all of its stages and phases. ⌘+ and ⌘− size the lanes. The three dots at the bottom open two switches (on the Mac when the pointer is on them): **SHOW CURRENT MARKER** draws an orange marker under each project's current phase (its first unfinished one), which you can drag to another phase, and **AUTO-COLLAPSE OTHER CHEVRONS** closes the other chevrons whenever you open one. Play again, or Esc, leaves, and the outline is exactly as you left it.
 
 ## Data
 

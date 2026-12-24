@@ -349,7 +349,7 @@ export function TopBar() {
           className={"bar-btn tb-primary tb-play" + (present ? " active" : "")}
           onMouseDown={(e) => e.preventDefault()}
           onClick={togglePresentation}
-          title={present ? "Leave Presentation Mode" : "Presentation Mode"}
+          title={`${present ? "Leave Presentation Mode" : "Presentation Mode"} (⌘⇧P)`}
           aria-label={present ? "Leave Presentation Mode" : "Presentation Mode"}
           aria-pressed={present}
         >

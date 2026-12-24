@@ -3,6 +3,7 @@
 import { createContext, Fragment, memo, useContext, useEffect, useLayoutEffect, useMemo, useRef, useSyncExternalStore } from "react";
 import type React from "react";
 import { IconCheckmark } from "../icons/IconCheckmark";
+import { IconSizingCollapse } from "../icons/IconSizingCollapse";
 import { useFieldFollow } from "../lib/fieldFollow";
 import { caps, onWidthClassChange, widthClass } from "../lib/platform";
 import { claimLivePress, PressMark, trackPress, type PressSource } from "../lib/pointerSession";
@@ -21,6 +22,7 @@ import {
 import { chevronBodyCentre, CHEVRON_POINT_EM, markerDropCommits, nearestChevron } from "../lib/trackerMarker";
 import {
   chevronStatesOf,
+  collapseProject,
   expandAlone,
   expandedPhasesFrom,
   isFolded,
@@ -246,7 +248,7 @@ export const ProjectTracker = memo(function ProjectTracker() {
   // The current marker's drag in progress (step 5.8), if any: its project's marker is drawn where the drag has it.
   const drag = useSyncExternalStore(subscribeMarkerDrag, markerDrag);
   const paneRef = useRef<HTMLElement>(null);
-  const font = `${trackerFontPx(fontSize)}px`;
+  const font = `${trackerFontPx(fontSize, present)}px`;
   // The docked scroll places — the pane's own and EVERY lane's, by its project — read as Presentation Mode starts,
   // while the pane is still laid out docked (`subscribePresenting`'s callbacks run inside `enterPresentation`, before
   // React commits the presentation layout and its clamps), and put back in the commit that ends it. A lane that
@@ -280,7 +282,7 @@ export const ProjectTracker = memo(function ProjectTracker() {
       lane.scrollLeft = d?.lanes.get(lane.closest<HTMLElement>(".tracker-project")?.dataset.projectId ?? "") ?? 0;
     }
   }, [present]);
-  // Presentation Mode ending (by itself — Play and Esc cannot reach it mid-drag) or the pane going while the marker is
+  // Presentation Mode ending (by ⌘⇧P, or by itself — Play and Esc cannot reach it mid-drag) or the pane going while the marker is
   // dragged: the drag ends there, in the commit that takes the markers away, storing nothing.
   useLayoutEffect(() => () => abortMarkerDrag(), [present]);
   // Mobile: the label being edited stays in the pane's own scroll box when the pane's box changes size —
@@ -360,6 +362,9 @@ export const ProjectTracker = memo(function ProjectTracker() {
   );
 });
 
+/** How far a press on the divider's handle may travel and still be half of a double-click: a hand's jitter. */
+const DBLCLICK_TRAVEL_PX = 4;
+
 /** A box's content height: the grid's own height, which `trackerRowSize`'s percentages resolve against. */
 function contentHeight(el: HTMLElement): number {
   const s = getComputedStyle(el);
@@ -402,8 +407,9 @@ function contentHeight(el: HTMLElement): number {
  * line (ProjectTracker.css), so it never takes a TopBar button's press.
  *
  * A DOUBLE-CLICK shuts the pane too, at once (Ryan, 2026-12-23), the same stored 0 — one way only: on the shut
- * pane's handle it does nothing, and a drag is what opens it. Its two presses never travelled, so each has
- * put back what was drawn and stored nothing (`paneDragCommits`).
+ * pane's handle it does nothing, and a drag is what opens it. WebKit sends a `dblclick` for any second press soon
+ * after a first, a DRAG too, since the handle under it follows the pointer: so only two presses that stood still
+ * count (`DBLCLICK_TRAVEL_PX`), and a click with a drag right after it is that drag.
  */
 const TrackerSplit = memo(function TrackerSplit({ paneRef, font, present }: { paneRef: React.RefObject<HTMLElement | null>; font: string; present: boolean }) {
   const splitRef = useRef<HTMLDivElement>(null);
@@ -411,6 +417,8 @@ const TrackerSplit = memo(function TrackerSplit({ paneRef, font, present }: { pa
   const press = useRef<(() => void) | null>(null);
   /** Which press the handle's pointerdown armed (`PressMark`), for its compat mousedown. */
   const mark = useRef(new PressMark());
+  /** How far the last press on the handle travelled at most, and the one before it (`onDoubleClick`). */
+  const travel = useRef({ before: 0, last: 0 });
   // The pane unmounted mid-drag (its last project gone, an iPad window narrowed under 700 px): the drag
   // ends there, committing nothing.
   useEffect(() => () => press.current?.(), []);
@@ -434,6 +442,10 @@ const TrackerSplit = memo(function TrackerSplit({ paneRef, font, present }: { pa
     const columnH = contentHeight(body) - strip;
     const heightAt = (ev: MouseEvent) => dragPaneHeight(startH, ev.clientY - startY, columnH);
     body.classList.add("tracker-resizing");
+    travel.current = { before: travel.current.last, last: 0 };
+    const travelled = (ev: MouseEvent) => {
+      travel.current.last = Math.max(travel.current.last, Math.abs(ev.clientY - startY));
+    };
     let end = () => {};
     const finish = () => {
       end();
@@ -463,11 +475,13 @@ const TrackerSplit = memo(function TrackerSplit({ paneRef, font, present }: { pa
     };
     end = trackPress(src, {
       move: (ev) => {
+        travelled(ev);
         const h = heightAt(ev);
         body.style.setProperty("--tracker-row", trackerRowSize(h));
         drawShut(h === 0);
       },
       up: (ev) => {
+        travelled(ev);
         if (!paneDragCommits(ev.clientY - startY, touch ? SLOP_PX : 0)) {
           abort();
           return;
@@ -501,6 +515,7 @@ const TrackerSplit = memo(function TrackerSplit({ paneRef, font, present }: { pa
   }
   function onDoubleClick() {
     if (useWindowState.getState().tracker.paneHeight === 0) return;
+    if (Math.max(travel.current.before, travel.current.last) > DBLCLICK_TRAVEL_PX) return;
     // As the drag's `drawShut`: a label's edit ends with the pane it is in.
     const active = document.activeElement;
     if (active instanceof HTMLElement && paneRef.current?.contains(active)) active.blur();
@@ -552,7 +567,7 @@ const TrackerProject = memo(function TrackerProject({
   const last = project.stages.length - 1;
   return (
     <div className={"tracker-project" + (folded ? " tracker-shut" : "")} data-project-id={project.id}>
-      <ProjectHead id={project.id} folded={folded} />
+      <ProjectHead project={project} folded={folded} />
       <div className="tracker-fold">
         <div className="tracker-foldclip" inert={folded}>
           {/* With every stage collapsed there are no chevrons to stand level with: the lane is one line tall. */}
@@ -591,18 +606,26 @@ const flipFold = (id: string) => editView((v) => setFolded(v, id, !isFolded(v, i
  * no Tab stop (D20). On the iPad it is a tap region of its own (`tapRegionRef`), so iOS's tap approximation never
  * re-aims a finger on the row's empty part onto a neighbouring chevron, and its hit band is the caret's 44 / 14 em
  * (ProjectTracker.css).
+ *
+ * Presenting on the desktop, where stages collapse (`caps.trackerStageCollapse`), a small upright rule and a second
+ * button follow the caret (Ryan, 2026-12-23): it collapses every stage and every phase of this project at once
+ * (`collapseProject`), and there is no expand all. Its click is its own, never the row's. A button inside a `button`
+ * is none to assistive tech, so there the row has no role and the caret, whose click the row takes, is the control.
  */
-const ProjectHead = memo(function ProjectHead({ id, folded }: { id: string; folded: boolean }) {
+const ProjectHead = memo(function ProjectHead({ project, folded }: { project: TrackedProject; folded: boolean }) {
+  const id = project.id;
   const name = useLabel(id);
   const control = useSyncExternalStore(subscribeLabelsReadOnly, labelsReadOnly);
+  const collapses = control && caps.trackerStageCollapse;
+  const rowIsButton = control && !collapses;
   const what = `${folded ? "Expand" : "Collapse"} ${name}`;
   return (
     <div
       ref={control ? tapRegionRef : undefined}
       className={"tracker-phead" + (control ? " tracker-pheadbtn" : "")}
-      role={control ? "button" : undefined}
-      aria-label={control ? what : undefined}
-      aria-expanded={control ? !folded : undefined}
+      role={rowIsButton ? "button" : undefined}
+      aria-label={rowIsButton ? what : undefined}
+      aria-expanded={rowIsButton ? !folded : undefined}
       onClick={(e) => {
         if (e.button === 0 && labelsReadOnly()) flipFold(id);
       }}
@@ -621,7 +644,7 @@ const ProjectHead = memo(function ProjectHead({ id, folded }: { id: string; fold
         tabIndex={-1}
         aria-label={what}
         aria-expanded={!folded}
-        aria-hidden={control || undefined}
+        aria-hidden={rowIsButton || undefined}
         onClick={() => {
           if (!labelsReadOnly()) flipFold(id);
         }}
@@ -630,6 +653,24 @@ const ProjectHead = memo(function ProjectHead({ id, folded }: { id: string; fold
           <path d="M4 6 L8 10 L12 6" />
         </svg>
       </button>
+      {collapses && (
+        <>
+          <span className="tracker-pdiv" aria-hidden="true" />
+          <button
+            type="button"
+            className="tracker-pall"
+            tabIndex={-1}
+            title="Collapse all stages and phases"
+            aria-label={`Collapse every stage and phase of ${name}`}
+            onClick={(e) => {
+              e.stopPropagation();
+              editView((v) => collapseProject(v, project));
+            }}
+          >
+            <IconSizingCollapse />
+          </button>
+        </>
+      )}
     </div>
   );
 });

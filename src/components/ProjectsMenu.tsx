@@ -1,9 +1,9 @@
-import { memo, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { projectsMenuRows, projectsMenuScale, projectsPickLabel, PROJECTS_MENU_W, visibleProjectCount } from "../lib/presentProjects";
+import { memo, useMemo, useRef, useState, useSyncExternalStore, type SVGProps } from "react";
+import { projectsMenuAll, projectsMenuRows, projectsMenuScale, projectsPickLabel, PROJECTS_MENU_W, visibleProjectCount } from "../lib/presentProjects";
 import { tapRegionRef } from "../lib/touchPress";
 import type { TrackedProject } from "../lib/tracker";
 import { trackerLabelOf } from "../lib/trackerPane";
-import { setPresentHidden } from "../lib/trackerView";
+import { setAllPresentHidden, setPresentHidden } from "../lib/trackerView";
 import { mirror, subscribeNode } from "../state/mirror";
 import { useWindowState } from "../state/windowState";
 import { usePopoverPhase, type PopoverPhase } from "./popover/PopoverTail";
@@ -13,7 +13,8 @@ import { RowActionsPanel, type MenuAnchor, type RowAction } from "./popover/RowA
  * PROJECTS (N VISIBLE) — Presentation Mode's top area (the Project Tracker plan's step 5.3; the approved
  * mockup's Presentation.dc.html `.pm-pick` and its menu). The trigger counts the projects Presentation Mode
  * shows; a click on it opens, or closes, a menu of one checkbox row per counting project, in the lanes'
- * order, ticked while that project is shown. A click on a row flips its project's hidden flag in the
+ * order, ticked while that project is shown, under Unselect All (Ryan, 2026-12-23), which hides every one of
+ * them at once and, with none shown, is Select All. A click on a row flips its project's hidden flag in the
  * window's view state (D12, `setPresentHidden` through `updateTracker`: per window, persisted, never synced)
  * and the menu STAYS OPEN, so several can be ticked in one visit; its row in the lanes closes or opens
  * (`.pm-prow` / `.pm-gone`, ProjectTracker.tsx).
@@ -99,13 +100,25 @@ function ProjectsPanel({
   trigger: Element | null;
 }) {
   const names = useProjectNames(projects);
-  const actions: RowAction[] = projectsMenuRows(projects, hidden, (id) => names.get(id) ?? "").map((row) => ({
-    key: row.id,
-    label: row.name,
-    checked: row.visible,
-    // Flipped from the view as it stands at the click, never from this render's tick.
-    onClick: () => useWindowState.getState().updateTracker((v) => setPresentHidden(v, row.id, !v.present.hidden.includes(row.id))),
-  }));
+  const all = projectsMenuAll(projects, hidden);
+  const actions: RowAction[] = [
+    {
+      key: "pm-all",
+      label: all.label,
+      Icon: all.hide ? IconBoxMinus : IconBoxTick,
+      keepOpen: true,
+      // What the label said, for the projects the menu lists.
+      onClick: () => useWindowState.getState().updateTracker((v) => setAllPresentHidden(v, projects.map((p) => p.id), all.hide)),
+    },
+    ...projectsMenuRows(projects, hidden, (id) => names.get(id) ?? "").map((row, i) => ({
+      key: row.id,
+      label: row.name,
+      checked: row.visible,
+      separatorBefore: i === 0,
+      // Flipped from the view as it stands at the click, never from this render's tick.
+      onClick: () => useWindowState.getState().updateTracker((v) => setPresentHidden(v, row.id, !v.present.hidden.includes(row.id))),
+    })),
+  ];
   return (
     <RowActionsPanel
       anchor={anchor}
@@ -122,6 +135,20 @@ function ProjectsPanel({
     />
   );
 }
+
+/** The first entry's glyph: a tick box the size of the rows' own (ProjectTracker.css `.pm-menu`), a minus in it
+ * for Unselect All and a tick for Select All. */
+const box = (mark: string) =>
+  function IconBox(props: SVGProps<SVGSVGElement>) {
+    return (
+      <svg viewBox="0 0 14 14" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" {...props}>
+        <rect x="0.75" y="0.75" width="12.5" height="12.5" rx="3.25" strokeOpacity="0.45" />
+        <path d={mark} />
+      </svg>
+    );
+  };
+const IconBoxMinus = box("M4.5 7 H9.5");
+const IconBoxTick = box("M4.2 7.3 L6.2 9.2 L9.8 5");
 
 /** The mockup's `.pm-scrim` (translation 15): a press outside the open menu only closes it. A tap
  * region of its own on mobile, as the options dock's scrim is. */

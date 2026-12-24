@@ -64,7 +64,7 @@
     "compared": true
    },
    "⌘ArrowUp": {
-    "prevented": false,
+    "prevented": true,
     "pwKey": "ArrowUp",
     "compared": true
    },
@@ -281,6 +281,11 @@
    "⌘⇧KeyO": {
     "prevented": true,
     "pwKey": "O",
+    "compared": true
+   },
+   "⌘⇧KeyP": {
+    "prevented": true,
+    "pwKey": "P",
     "compared": true
    },
    "⌘KeyZ": {
@@ -632,6 +637,11 @@
     "pwKey": "O",
     "compared": true
    },
+   "⌘⇧KeyP": {
+    "prevented": true,
+    "pwKey": "P",
+    "compared": true
+   },
    "⌘KeyZ": {
     "prevented": true,
     "pwKey": "z",
@@ -899,6 +909,11 @@
    "⌘⇧KeyO": {
     "prevented": false,
     "pwKey": "O",
+    "compared": true
+   },
+   "⌘⇧KeyP": {
+    "prevented": true,
+    "pwKey": "P",
     "compared": true
    },
    "⌘KeyZ": {

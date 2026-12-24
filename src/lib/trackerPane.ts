@@ -85,10 +85,13 @@ export function paneDragCommits(dy: number, slop: number): boolean {
 
 /** D17: the tracker's em base — 14 px × the window's text scale (its font size over the default,
  * `OutlineLayout.scale`, as the TopBar's and Settings' scales are), clamped to [1, 1.6], so ⌘+ / ⌘−
- * scale it with the outline from the default size up, and a mockup px value ÷ 14 is its em value. */
+ * scale it with the outline from the default size up, and a mockup px value ÷ 14 is its em value.
+ * Presenting, the pane has the whole window, so there it goes on growing for as long as the text does
+ * (Ryan, 2026-12-23: a bigger maximum zoom): 40 px, 2.86 times the default, where docked it stops at 1.6. */
 export const TRACKER_FONT_BASE = 14;
-export function trackerFontPx(fontSize: number): number {
-  return TRACKER_FONT_BASE * Math.min(1.6, Math.max(1, OutlineLayout.scale(fontSize)));
+export function trackerFontPx(fontSize: number, presenting: boolean = false): number {
+  const max = presenting ? OutlineLayout.scale(OutlineLayout.maxFontSize) : 1.6;
+  return TRACKER_FONT_BASE * Math.min(max, Math.max(1, OutlineLayout.scale(fontSize)));
 }
 
 // ---- what the pane draws and what a press on it means (step 3.3) ----------------------------------

@@ -76,6 +76,9 @@
 //      press that never clicks (the pointer released outside the window) leaves the menu open.
 //      Escape, any other key and a resize close it as before. `ref` lets the host make it a tap
 //      region of its own. Without it the outside press closes the menu and goes on, as written.
+//  16. `RowAction.keepOpen`: an action that acts on the menu's own checkbox entries (Presentation
+//      Mode's Unselect All, 2026-12-23) leaves the menu open, as theirs do, so what it did is seen
+//      and one of them can be ticked next.
 // Everything else — placement on open, the portal, the tail, the scroller, the three
 // phases, the capture-phase dismissal, inert and `aria-hidden` while closing, the focus
 // guard, the tones, the disabled kinds and the QA hooks — is the Design System's,
@@ -246,6 +249,8 @@ export type RowAction = {
    *  place (`Icon` is not drawn), it is a `menuitemcheckbox`, and its click runs `onClick`
    *  (which flips whatever it stands for) and leaves the menu OPEN. Undefined: an action. */
   checked?: boolean;
+  /** PromptFlow: an action whose click leaves the menu OPEN, as a checkbox entry's does (translation 16). */
+  keepOpen?: boolean;
 };
 
 /** Panel width at UI scale 1. A number rather than a class because `placePopover`
@@ -659,8 +664,9 @@ export function RowActionsPanel({
                   // still on screen, rather than dismissing it and looking
                   // like the action ran.
                   if (a.disabled) return;
-                  // PromptFlow: a checkbox entry flips and the menu stays open (translation 12).
-                  if (!isCheck) hide();
+                  // PromptFlow: a checkbox entry flips and the menu stays open (translation 12), as it
+                  // does for an entry that acts on those checkboxes (16).
+                  if (!isCheck && !a.keepOpen) hide();
                   a.onClick();
                 }}
                 // `p-2`, equal on all four sides, per the house padding rule:

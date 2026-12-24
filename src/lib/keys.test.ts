@@ -89,7 +89,7 @@ describe("resolveKey", () => {
     expect(resolveKey("moveDown", ctx({ opt: true }))).toBe("passthrough");
   });
 
-  it("Command+arrows never route as caret moves (collapse/expand handled upstream)", () => {
+  it("Command+arrows never route as caret moves (the jump to a list's ends handled upstream)", () => {
     expect(resolveKey("moveUp", ctx({ cmd: true, atFirstLine: true }))).toBe("passthrough");
     expect(resolveKey("moveDown", ctx({ cmd: true, atLastLine: true }))).toBe("passthrough");
   });

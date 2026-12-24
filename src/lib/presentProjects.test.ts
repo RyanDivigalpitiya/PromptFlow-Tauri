@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { MENU_EDGE_PX } from "./chromeFit";
-import { projectsMenuRows, projectsMenuScale, projectsPickLabel, PROJECTS_MENU_W, visibleProjectCount } from "./presentProjects";
+import { projectsMenuAll, projectsMenuRows, projectsMenuScale, projectsPickLabel, PROJECTS_MENU_W, visibleProjectCount } from "./presentProjects";
 import type { TrackedProject } from "./tracker";
 
 // Step 5.3: PROJECTS (N VISIBLE) — its rows, its count, its words and its scale.
@@ -54,8 +54,16 @@ describe("projectsPickLabel", () => {
   });
 });
 
+describe("projectsMenuAll (Ryan, 2026-12-23)", () => {
+  it("is Unselect All while any project is shown, and Select All, the way back, with none", () => {
+    expect(projectsMenuAll(P, [])).toEqual({ label: "Unselect All", hide: true });
+    expect(projectsMenuAll(P, ["a", "c"])).toEqual({ label: "Unselect All", hide: true });
+    expect(projectsMenuAll(P, ["c", "a", "b", "a dormant one"])).toEqual({ label: "Select All", hide: false });
+  });
+});
+
 describe("projectsMenuScale", () => {
-  it("is the tracker's em over 14 (D17: the text scale clamped to [1, 1.6]) where the window has room", () => {
+  it("is its trigger's em over 14 (D17: the text scale clamped to [1, 1.6]) where the window has room", () => {
     expect(projectsMenuScale(14, 1440)).toBe(1);
     expect(projectsMenuScale(20, 1440)).toBeCloseTo(20 / 14, 10);
     expect(projectsMenuScale(9, 1440)).toBe(1);

@@ -89,6 +89,12 @@ describe("trackerFontPx (D17)", () => {
     expect(trackerFontPx(28)).toBeCloseTo(22.4, 9);
     expect(trackerFontPx(40)).toBeCloseTo(22.4, 9);
   });
+
+  it("presenting, grows with the text to its own maximum, 40 px (Ryan, 2026-12-23), and is the docked size up to 22.4", () => {
+    for (const f of [9, 13, 14, 20, 22.4]) expect(trackerFontPx(f, true)).toBeCloseTo(trackerFontPx(f), 9);
+    expect(trackerFontPx(28, true)).toBeCloseTo(28, 9);
+    expect(trackerFontPx(40, true)).toBeCloseTo(40, 9);
+  });
 });
 
 describe("what the pane draws (step 3.3)", () => {

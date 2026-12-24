@@ -29,6 +29,13 @@ export function projectsMenuRows(projects: readonly TrackedProject[], hidden: re
   return projects.map((p) => ({ id: p.id, name: names(p.id), visible: !off.has(p.id) }));
 }
 
+/** The menu's first entry (Ryan, 2026-12-23): Unselect All while any project is shown; with none, when it
+ * would do nothing, it is the way back, Select All. `hide` is what its click makes every project. */
+export function projectsMenuAll(projects: readonly TrackedProject[], hidden: readonly string[]): { label: string; hide: boolean } {
+  const hide = visibleProjectCount(projects, hidden) > 0;
+  return { label: hide ? "Unselect All" : "Select All", hide };
+}
+
 /** How many of `projects` Presentation Mode shows (the N of PROJECTS (N VISIBLE)). */
 export function visibleProjectCount(projects: readonly TrackedProject[], hidden: readonly string[]): number {
   const off = new Set(hidden);
@@ -42,7 +49,8 @@ export function projectsPickLabel(visible: number): string {
   return `Projects (${visible} visible)`;
 }
 
-/** The menu's scale: the tracker's own (D17 — 14 px × the text scale clamped to [1, 1.6], over 14), so it
+/** The menu's scale: its trigger's (D17 — 14 px × the text scale clamped to [1, 1.6], over 14, where
+ * Presentation Mode's top area stops growing), so it
  * rides ⌘+ / ⌘− with the lanes, capped so the panel stays inside a window `width` px wide less the 8 px
  * placement keeps from either edge (the in-app menus' M0 rule). */
 export function projectsMenuScale(fontSize: number, width: number): number {

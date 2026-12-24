@@ -240,6 +240,16 @@ export function setStageShut(view: TrackerView, stageId: string, shut: boolean):
   return next === view.shutStages ? view : { ...view, shutStages: next };
 }
 
+/** Collapse every stage and every phase chevron of `project` (Ryan, 2026-12-23: the button in its title row;
+ * there is no expand all). Its fold is its own, and so is every other project. The same view when all of it
+ * is collapsed already. */
+export function collapseProject(view: TrackerView, project: TrackedProject): TrackerView {
+  const states = new Map<string, boolean>(Object.entries(chevronStatesOf(view, project.id) ?? {}));
+  for (const s of project.stages) for (const ph of s.phases) states.set(ph.id, false);
+  const shut = setProjectChevrons(view, project.id, Object.fromEntries(states));
+  return project.stages.reduce((v, s) => setStageShut(v, s.id, true), shut);
+}
+
 /** Store a dragged pane height (`storedPaneHeight`), or null for the default. */
 export function setPaneHeight(view: TrackerView, h: number | null): TrackerView {
   const next = storedPaneHeight(h);
@@ -253,6 +263,12 @@ const withPresent = (view: TrackerView, present: PresentView): TrackerView =>
 export function setPresentHidden(view: TrackerView, projectId: string, hidden: boolean): TrackerView {
   const next = withMember(view.present.hidden, projectId, hidden);
   return next === view.present.hidden ? view : withPresent(view, { ...view.present, hidden: next });
+}
+
+/** Hide or show every one of `projectIds` (PROJECTS' Unselect All). A hidden id that is none of them — a
+ * dormant project's — is left as it is. */
+export function setAllPresentHidden(view: TrackerView, projectIds: readonly string[], hidden: boolean): TrackerView {
+  return projectIds.reduce((v, id) => setPresentHidden(v, id, hidden), view);
 }
 
 /** SHOW CURRENT MARKER (D15). Switching it — either way — puts every marker back to its default, so

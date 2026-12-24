@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { TrackedProject } from "./tracker";
 import {
   chevronStatesOf,
+  collapseProject,
   DEFAULT_TRACKER_VIEW,
   expandAlone,
   expandedPhasesFrom,
@@ -13,6 +14,7 @@ import {
   markerPhaseOf,
   pruneTrackerView,
   sanitizeTrackerView,
+  setAllPresentHidden,
   setAutoCollapse,
   setChevron,
   setFolded,
@@ -163,6 +165,38 @@ describe("the default-expanded rule (D12), chevron by chevron, as the mockup's b
         expect(ids(expandedPhasesFrom(chevronStatesOf(view, p.id), p))).toEqual(ids(expandedPhasesOf(view, p)));
       }
     }
+  });
+});
+
+describe("collapseProject: every stage and phase of one project (Ryan, 2026-12-23)", () => {
+  const other = project("other", [["so", [["o1", false]]]]);
+
+  it("shuts all its stages and every chevron, the untouched default one too, and nothing else", () => {
+    const v = setStageShut(setFolded(setChevron(setChevron(DEFAULT_TRACKER_VIEW, "apollo", "b2", true), "other", "o1", true), "other", true), "so", true);
+    const out = collapseProject(v, apollo());
+    expect(ids(expandedPhasesOf(out, apollo()))).toEqual([]);
+    expect(["sa", "sb", "so"].map((s) => isStageShut(out, s))).toEqual([true, true, true]);
+    expect([isFolded(out, "apollo"), isFolded(out, "other")]).toEqual([false, true]);
+    expect(chevronStatesOf(out, "other")).toEqual({ o1: true });
+    // A phase completed since then opens no other by default: each was shut itself.
+    expect(ids(expandedPhasesOf(out, apollo(["a1", "a2"])))).toEqual([]);
+    expect(ids(expandedPhasesOf(out, other))).toEqual(["o1"]);
+  });
+
+  it("keeps the state of a phase that has left the lane, and is the same view when all of it is collapsed already", () => {
+    const once = collapseProject(setChevron(DEFAULT_TRACKER_VIEW, "apollo", "gone", true), apollo());
+    expect(chevronStatesOf(once, "apollo")?.gone).toBe(true);
+    expect(collapseProject(once, apollo())).toBe(once);
+  });
+});
+
+describe("setAllPresentHidden: PROJECTS' Unselect All (Ryan, 2026-12-23)", () => {
+  it("hides or shows every project named and leaves a hidden one it is not told of as it is", () => {
+    const v = setPresentHidden(setPresentHidden(DEFAULT_TRACKER_VIEW, "dormant", true), "b", true);
+    const none = setAllPresentHidden(v, ["a", "b", "c"], true);
+    expect(ids(new Set(none.present.hidden))).toEqual(["a", "b", "c", "dormant"]);
+    expect(setAllPresentHidden(none, ["a", "b", "c"], true)).toBe(none);
+    expect(setAllPresentHidden(none, ["a", "b", "c"], false).present.hidden).toEqual(["dormant"]);
   });
 });
 

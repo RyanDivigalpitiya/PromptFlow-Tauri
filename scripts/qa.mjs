@@ -28396,7 +28396,7 @@ const trackerPresent = await (async () => {
     const deskPlayOk = (t) => !!t.play && t.play.icon === "tb-icon tb-ico-play" && t.play.svg.vb === "0 0 13 16" && near(t.play.svg.h, 0.54 * t.em, 0.05) && near(t.tplW, 0.45 * t.em, 0.05);
     const p1ok =
       p1.desk.play?.index === 0 && p1.desk.right[0]?.label === "Presentation Mode" && /^Show focus sidebar|^Hide focus sidebar|^Focus sidebar/.test(p1.desk.right[1]?.label ?? "") &&
-      p1.desk.play.pressed === "false" && p1.desk.play.title === "Presentation Mode" && !p1.desk.play.active && p1.desk.play.color === "rgb(255, 255, 255)" &&
+      p1.desk.play.pressed === "false" && p1.desk.play.title === "Presentation Mode (⌘⇧P)" && !p1.desk.play.active && p1.desk.play.color === "rgb(255, 255, 255)" &&
       deskPlayOk(p1.desk) && deskPlayOk(p1.desk20) && p1.desk20.em > p1.desk.em &&
       p1.plain.play === null && p1.plainPanes === 0 && same(p1.plain.right.map((x) => x.label), p1.desk.right.slice(1).map((x) => x.label)) &&
       p1.pad.right[0]?.label === "Undo" && p1.pad.right[1]?.label === "Redo" && p1.pad.play?.index === 2 && p1.pad.right[2]?.label === "Presentation Mode" && /^Focus pane/.test(p1.pad.right[3]?.label ?? "") && Number(p1.pad.fitN) === p1.pad.btns &&
@@ -28436,7 +28436,7 @@ const trackerPresent = await (async () => {
     log.p2 = { on: { left: p2.on.left, center: p2.on.center, right: p2.on.right, pad: p2.on.pad, h: p2.on.h, play: p2.on.play }, st: p2.st, padOn: { fitN: p2.padOn.fitN, btns: p2.padOn.btns, pad: p2.padOn.pad }, padOff: p2.padOff.fitN };
     const p2ok =
       p2.st.on && p2.st.ro && p2.st.paneRO &&
-      p2.on.left === 0 && p2.on.center === 0 && p2.on.right.length === 1 && p2.on.btns === 1 && p2.on.play?.label === "Leave Presentation Mode" && p2.on.play.title === "Leave Presentation Mode" && p2.on.play.pressed === "true" && p2.on.play.active &&
+      p2.on.left === 0 && p2.on.center === 0 && p2.on.right.length === 1 && p2.on.btns === 1 && p2.on.play?.label === "Leave Presentation Mode" && p2.on.play.title === "Leave Presentation Mode (⌘⇧P)" && p2.on.play.pressed === "true" && p2.on.play.active &&
       p2.on.play.color === "rgb(0, 85, 255)" && p2.on.play.pathFill === "rgb(0, 85, 255)" && near(p2.on.play.r, p2.on.stripR - 14, 0.05) &&
       p2.on.h === 44 && same(p2.on.pad, p2.before.pad) && p2.on.pad[3] === "84px" &&
       !p2.stOff.on && !p2.stOff.ro && !p2.stOff.paneRO && same(p2.off, p2.before) &&
@@ -29171,7 +29171,7 @@ const trackerPresent = await (async () => {
     // 0.97), 8 px radius, no border) and its grow out of the trigger (popover-in-below-right, 140 ms); 236 px wide at
     // text 14 (the mockup's), centred under the trigger and 8 px below it, the tail's centre on the trigger's centre,
     // above the panel's top. One menuitemcheckbox row per project in the lanes' order, every one ticked (all visible),
-    // no other item: each 32 px tall with 8 px of padding on all four sides, the box 14 × 14 at (8, 9) with a 1.5 px rim
+    // under one action, Unselect All (2026-12-23, section 39): each 32 px tall with 8 px of padding on all four sides, the box 14 × 14 at (8, 9) with a 1.5 px rim
     // and a 4 px radius, filled and rimmed in the tracker's blue (#0055FF), the adopted Checkmark 9 px wide in white;
     // the label 30 px in at 12 px bold in the menu's off-white. The trigger reads open (aria-expanded, the text colour on
     // its wash). The rows' hover: the one under the pointer lit at once (0s), the others resting with their 0.2s fade.
@@ -29192,7 +29192,7 @@ const trackerPresent = await (async () => {
       s2.ok =
         !!M && M.inBody && M.role === "menu" && M.hiddenAttr === null && M.pos === "fixed" && M.bg === "rgba(30, 30, 36, 0.97)" && M.radius === "8px" && M.border === "0px" && M.anim === "popover-in-below-right" && M.animDur === "0.14s" &&
         M.box.w === 236 && near(M.font, 16, 0.01) && near(M.box.cx, P.box.cx, 0.6) && near(M.box.y, P.box.b + 8, 0.6) && !!M.tail && near(M.tail.cx, P.box.cx, 0.6) && M.tail.top < M.box.y && M.tail.bg === M.bg &&
-        same(M.rows.map((r) => r.label), ["Apollo", "Borealis", "Ceres"]) && M.others === 0 &&
+        same(M.rows.map((r) => r.label), ["Apollo", "Borealis", "Ceres"]) && M.others === 1 && /* Unselect All (section 39) */
         M.rows.every((r) => r.checked === "true" && near(r.h, 32, 0.05) && same(r.pad, ["8px", "8px", "8px", "8px"]) && r.color === "rgb(235, 235, 235)" && near(r.check.x, 8, 0.05) && near(r.check.y, 9, 0.05) && r.check.w === 14 && r.check.h === 14 && r.check.rimW === "1.5px" && r.check.radius === "4px" && r.check.bg === "rgb(0, 85, 255)" && r.check.rim === "rgb(0, 85, 255)" && near(r.tick.w, 9, 0.05) && near(r.tick.h, (9 * 10) / 13, 0.05) && r.tick.color === "rgb(255, 255, 255)" && r.tick.opacity === "1" && near(r.labelX, 30, 0.05) && near(r.labelFont, 12, 0.01) && r.labelWeight === "700") &&
         P.open && P.expanded === "true" && P.color === RGBA_TEXT && P.bg === WASH &&
         s2.hover.rows[0].bg === WASH && s2.hover.rows[0].dur === "0s" && s2.hover.rows.slice(1).every((r) => r.bg === "rgba(0, 0, 0, 0)" && r.dur === "0.2s, 0.2s");
@@ -29822,9 +29822,10 @@ const trackerPresent = await (async () => {
                   r: q(r.right),
                   h: q(r.height),
                   ctl: h.classList.contains("tracker-pheadbtn"),
+                  // What assistive tech has: the row (the iPad), or the caret where the row holds a second button (the desktop, 2026-12-23).
                   role: h.getAttribute("role"),
-                  label: h.getAttribute("aria-label"),
-                  expanded: h.getAttribute("aria-expanded"),
+                  label: (h.getAttribute("role") ? h : c).getAttribute("aria-label"),
+                  expanded: (h.getAttribute("role") ? h : c).getAttribute("aria-expanded"),
                   tabAttr: h.getAttribute("tabindex"),
                   caretLabel: c.getAttribute("aria-label"),
                   caretHidden: c.getAttribute("aria-hidden"),
@@ -29931,7 +29932,7 @@ const trackerPresent = await (async () => {
       const onRow = h1.points.filter((p) => !["above", "below"].includes(p.k));
       h1.ok =
         !!I.block && Object.keys(I.heads).length === 3 &&
-        Object.entries(I.heads).every(([id, h]) => h.ctl && h.role === "button" && h.label === `Collapse ${NAMES[id]}` && h.expanded === "true" && h.tabAttr === null && h.caretHidden === "true" && h.caretTab === -1 && near(h.x, I.block.x, 0.6) && near(h.r, I.block.r, 0.6) && h.cursor === "pointer") &&
+        Object.entries(I.heads).every(([id, h]) => h.ctl && h.role === null && h.label === `Collapse ${NAMES[id]}` && h.expanded === "true" && h.tabAttr === null && h.caretHidden === null && h.caretTab === -1 && near(h.x, I.block.x, 0.6) && near(h.r, I.block.r, 0.6) && h.cursor === "pointer") &&
         h1.points.length === 11 &&
         onRow.every((p) => same(p.folded, [p.k.includes(".") ? p.k.split(".")[0] : "pa"]) && same(p.unfolded, [])) &&
         onRow.filter((p) => !p.k.includes(".")).every((p) => p.cursor === "pointer" && p.expanded === "false") &&
@@ -29939,7 +29940,7 @@ const trackerPresent = await (async () => {
         same(h1.dbl.folded, []) && h1.dbl.sel === "" &&
         h1.st.on && h1.st.active === "body" && h1.st.focusId === null && h1.label === null && same(h1.cmds, []) && !h1.editable;
     }
-    checks.push([`31 H1 (5.5, D13): presenting, every project's title row is one control — a button (${Object.values(h1.info.heads).map((h) => `"${h.label}" expanded ${h.expanded}`).join(", ")}; the caret inside it aria-hidden ${h1.info.heads.pa.caretHidden}; no Tab stop) as wide as the block (${Object.values(h1.info.heads).map((h) => `${h.x}–${h.r}`).join(", ")} for ${h1.info.block?.x}–${h1.info.block?.r}); a click anywhere along Apollo's row folds it and a second unfolds it — ${h1.points.map((p) => `${p.k}${p.cursor ? ` (${p.cursor})` : ""} → ${JSON.stringify(p.folded)}${p.unfolded ? ` → ${JSON.stringify(p.unfolded)}` : ""}`).join(", ")}; a double-click on the name ${JSON.stringify(h1.dbl.folded)}, selecting "${h1.dbl.sel}"; nothing edited (${h1.label}), focused (${h1.st.active}) or sent (${JSON.stringify(h1.cmds)})`, !!h1.ok]);
+    checks.push([`31 H1 (5.5, D13): presenting, every project's title row is one control, its caret the button (${Object.values(h1.info.heads).map((h) => `"${h.label}" expanded ${h.expanded}`).join(", ")}; the row's role ${h1.info.heads.pa.role}; no Tab stop) as wide as the block (${Object.values(h1.info.heads).map((h) => `${h.x}–${h.r}`).join(", ")} for ${h1.info.block?.x}–${h1.info.block?.r}); a click anywhere along Apollo's row folds it and a second unfolds it — ${h1.points.map((p) => `${p.k}${p.cursor ? ` (${p.cursor})` : ""} → ${JSON.stringify(p.folded)}${p.unfolded ? ` → ${JSON.stringify(p.unfolded)}` : ""}`).join(", ")}; a double-click on the name ${JSON.stringify(h1.dbl.folded)}, selecting "${h1.dbl.sel}"; nothing edited (${h1.label}), focused (${h1.st.active}) or sent (${JSON.stringify(h1.cmds)})`, !!h1.ok]);
 
     // ---- H2 (5.5, D13): every label read-only, the chevrons still expanding and collapsing -----------------------------
     // On the same page, presenting: a stage's name (the default cursor) does nothing; Apollo's open chevron's title (the
@@ -30021,7 +30022,7 @@ const trackerPresent = await (async () => {
       h3.rest.caretColor === h3.colors.faint && h3.rest.caretDur === "0.2s" && !h3.rest.hovered &&
       Object.values(h3.on).every((s) => s.hovered && s.color === h3.colors.text && s.dur === "0s") &&
       h3.after.caretColor === h3.colors.faint && h3.after.caretDur === "0.2s" &&
-      !h3.docked.ctl && h3.docked.role === null && h3.docked.label === null && h3.docked.expanded === null && h3.docked.caretHidden === null && h3.docked.caretLabel === "Collapse Apollo" &&
+      !h3.docked.ctl && h3.docked.role === null && h3.docked.label === "Collapse Apollo" && h3.docked.expanded === "true" && /* the caret's */ h3.docked.caretHidden === null && h3.docked.caretLabel === "Collapse Apollo" &&
       h3.docked.hovered && h3.docked.caretColor === h3.colors.faint && h3.dockedCursor !== "pointer" &&
       same(h3.dockedBeyond, []) && h3.dockedName.label === "pa" && same(h3.dockedName.folded, []);
     checks.push([`31 H3 (5.5): presenting, Apollo's caret at rest ${h3.rest.caretColor} (${h3.rest.caretDur}); the pointer on the row lights it — ${Object.entries(h3.on).map(([k, s]) => `${k} ${s.color} (${s.dur})`).join(", ")} — and taken away it fades back (${h3.after.caretColor}, ${h3.after.caretDur}); docked the row is no control (class ${h3.docked.ctl}, role ${h3.docked.role}, the caret "${h3.docked.caretLabel}"), its empty part hovered lights nothing (${h3.docked.caretColor}, cursor ${h3.dockedCursor}) and folds nothing (${JSON.stringify(h3.dockedBeyond)}), the name edits (${h3.dockedName.label})`, h3ok]);
@@ -31837,13 +31838,14 @@ const trackerPresent = await (async () => {
     {
       const pg = zp;
       m2.H = await pg.evaluate((s) => document.querySelector(s).getBoundingClientRect().height, `${AP} .tracker-fold`);
-      const pt = (await headPointsOf(pg, "pa")).beyond;
-      await pg.mouse.click(pt[0], pt[1]);
+      // By the row's own click, the pointer resting elsewhere: on the row a folded name is undimmed (section 39 C4).
+      const clickHead = () => pg.evaluate((s) => document.querySelector(s).click(), `${AP} .tracker-phead`);
+      await restAway(pg);
+      await clickHead();
       m2.fold = await scrubFold(pg, "pa", FOLD_TIMES);
       await settle(pg);
       m2.folded = (await viewOf(pg)).folded;
-      const pt2 = (await headPointsOf(pg, "pa")).beyond;
-      await pg.mouse.click(pt2[0], pt2[1]);
+      await clickHead();
       m2.unfold = await scrubFold(pg, "pa", FOLD_TIMES);
       await settle(pg);
       m2.unfolded = (await viewOf(pg)).folded;
@@ -32161,8 +32163,9 @@ const trackerPresent = await (async () => {
                 {
                   gone: row.classList.contains("pm-gone"),
                   rowH: q(row.getBoundingClientRect().height),
-                  label: h.getAttribute("aria-label"),
-                  expanded: h.getAttribute("aria-expanded"),
+                  // The row on the iPad; the caret where the row holds a second button (the desktop, 2026-12-23).
+                  label: (h.getAttribute("role") ? h : p.querySelector(".tracker-pcaret")).getAttribute("aria-label"),
+                  expanded: (h.getAttribute("role") ? h : p.querySelector(".tracker-pcaret")).getAttribute("aria-expanded"),
                   turn: angle(getComputedStyle(p.querySelector(".tracker-pcaret svg")).transform),
                   name: alpha(getComputedStyle(p.querySelector(".tracker-pname")).color),
                   fold: q(p.querySelector(".tracker-fold").getBoundingClientRect().height),
@@ -32387,7 +32390,7 @@ const trackerPresent = await (async () => {
         s.inBody && s.beforePanel && s.label === "Close the projects menu" && s.tab === -1 &&
         ["pick", "chev", "head", "play", "dots"].every((k) => s.under[k] === "scrim") && s.under.panel === "panel" &&
         r1.shutBefore === false && r1.pressUp === true && !r1.chev.up && r1.chev.same && r1.chev.open === false && !r1.chev.scrim &&
-        Object.values(r1.others).every((o) => o.wasUp && !o.up && o.same && o.on && !o.dock) &&
+        Object.entries(r1.others).every(([k, o]) => o.wasUp && !o.up && o.same && o.on && o.dock === (k === "dots")) && // (the scrim gone, the mouse is on the dots: hovering opens them, section 39)
         r1.after.open === true && same(r1.cmds, []) &&
         r1.padUp && !r1.pad.up && r1.pad.same && r1.pad.open === false && r1.padAfter === true;
     }
@@ -35175,6 +35178,7 @@ const polish2 = await (async () => {
   const pages = [];
   let ranToEnd = false;
   const same = (a, c) => JSON.stringify(a) === JSON.stringify(c);
+  const near39 = (a, c, tol = 0.05) => Math.abs(a - c) <= tol;
   const APP39 = `window.__PF_APP_IMPORT = (path) => { const hit = performance.getEntriesByType("resource").map((e) => e.name).filter((n) => new URL(n).pathname === path).pop(); return import(hit ?? path); };`;
   const open39 = async (nodes, persisted, opts = {}) => {
     const pg = await b.newPage({ viewport: { width: 1200, height: 860 }, deviceScaleFactor: 2, colorScheme: "dark", ...opts });
@@ -35298,6 +35302,27 @@ const polish2 = await (async () => {
     await tg.mouse.up();
     await tg.waitForTimeout(150);
     T.dragged = await pane39();
+    // A click, then at once a press that DRAGS (its click count 2, so WebKit ends it with a dblclick): it is the drag.
+    const clickDrag39 = async (dy) => {
+      await tg.waitForTimeout(700);
+      const g = await pane39();
+      await tg.mouse.click(g.x, g.y);
+      await tg.mouse.down({ clickCount: 2 });
+      await tg.mouse.move(g.x, g.y + dy, { steps: 4 });
+      await tg.mouse.up({ clickCount: 2 });
+      await tg.waitForTimeout(250);
+      return pane39();
+    };
+    await tg.evaluate(() => {
+      window.__DBL = 0;
+      window.addEventListener("dblclick", () => window.__DBL++, true);
+    });
+    T.clickDrag = await clickDrag39(60);
+    await tg.waitForTimeout(700);
+    T.shutAgain = await dbl39();
+    T.clickDragOpen = await clickDrag39(180);
+    T.dbls = await tg.evaluate(() => window.__DBL);
+    checks.push(["39 B1: …and a click with a drag right after it is the drag, though WebKit ends it with a dblclick: the open pane is resized, the shut one opened", T.dbls === 3 && T.clickDrag.h === T.dragged.h + 60 && T.clickDrag.view === T.clickDrag.h && T.shutAgain.h === 0 && T.clickDragOpen.h > 150 && !T.clickDragOpen.shut]);
     checks.push(["39 B1: a double-click on the tracker's handle snaps the pane fully shut (stored as a drag to the top stores it), out of reach, a label's edit ended with it; one click does nothing", T.before.h > 200 && T.single.h === T.before.h && T.single.view === null && T.shut.h === 0 && T.shut.shut && T.shut.inert && T.shut.view === 0 && same(T.editing, [1, 0])]);
     checks.push(["39 B1: …one way only — a double-click on the shut pane's handle leaves it shut, and a drag down opens it", T.again.h === 0 && T.again.view === 0 && T.dragged.h > 150 && !T.dragged.shut && T.dragged.view === T.dragged.h]);
     log.bar = await tg.evaluate(() => {
@@ -35311,6 +35336,180 @@ const polish2 = await (async () => {
       };
     });
     checks.push(["39 B2: the Focus Pane's stage bar has the chips' dimensions — each segment a chip's height, at its font size, its padding (equal on all four sides) and its corners", same(log.bar.seg.h, [log.bar.chip.h]) && log.bar.seg.font === log.bar.chip.font && log.bar.seg.pad === log.bar.chip.pad && !log.bar.chip.pad.includes(" ") && log.bar.seg.radius === log.bar.chip.radius && log.bar.clip]);
+
+    // ---- Presentation Mode ----
+    const pm = await open39(TRK39, {});
+    const present39 = () => pm.evaluate(() => !!document.querySelector(".tracker-present"));
+    const view39 = () => pm.evaluate(async () => (await window.__PF_APP_IMPORT("/src/state/windowState.ts")).useWindowState.getState().tracker);
+    const settings39 = (on) => pm.evaluate(async (on) => (await window.__PF_APP_IMPORT("/src/state/settings.ts")).useSettings.setState({ settingsOpen: on }), on);
+    const wait39 = (ms) => pm.waitForTimeout(ms);
+    const away39 = async () => {
+      await pm.mouse.move(20, 400);
+      await wait39(300);
+    };
+    const mid39 = async (sel) => {
+      const b = await pm.locator(sel).boundingBox();
+      return [b.x + b.width / 2, b.y + b.height / 2];
+    };
+    // C1 — ⌘⇧P, from a row being edited; held, it is one toggle; over open Settings it is nobody's.
+    const C1 = (log.key = {});
+    const rb = await pm.locator('.node-row[data-node-id="tp"] .node-text-wrap').boundingBox();
+    await pm.mouse.click(rb.x + 14, rb.y + rb.height / 2);
+    const row39 = () => pm.evaluate(() => document.activeElement?.closest?.(".node-row")?.dataset.nodeId ?? null);
+    C1.from = await row39();
+    await pm.keyboard.down("Meta");
+    await pm.keyboard.down("Shift");
+    await pm.keyboard.down("P");
+    await pm.keyboard.down("P"); // a repeat
+    await pm.keyboard.down("P");
+    await pm.keyboard.up("P");
+    await pm.keyboard.up("Shift");
+    await pm.keyboard.up("Meta");
+    await wait39(300);
+    C1.on = await present39();
+    await pm.keyboard.press("Meta+Shift+P");
+    await wait39(300);
+    C1.off = await present39();
+    C1.back = await row39();
+    C1.sent = await calls39(pm, ["set_text"]);
+    await settings39(true);
+    await wait39(150);
+    await pm.keyboard.press("Meta+Shift+P");
+    await wait39(200);
+    C1.overSettings = await present39();
+    await settings39(false);
+    await wait39(300);
+    checks.push(["39 C1: ⌘⇧P enters Presentation Mode, once however long it is held, and leaves it, the caret back in its row and nothing typed; over open Settings it does nothing", C1.on && !C1.off && C1.from === "tp" && C1.back === "tp" && C1.sent.length === 0 && !C1.overSettings]);
+    // …in the middle of a drag of the tracker's handle: the drag ends there, and what is presented takes presses.
+    const hb = await mid39(".tracker-splithit");
+    await pm.mouse.move(...hb);
+    await pm.mouse.down();
+    await pm.mouse.move(hb[0], hb[1] + 30, { steps: 2 });
+    await pm.keyboard.press("Meta+Shift+P");
+    await wait39(200);
+    await pm.mouse.move(hb[0], 60, { steps: 3 });
+    C1.mid = await pm.evaluate(() => [document.querySelector(".tracker-pane").inert, document.querySelector(".app-body").classList.contains("tracker-resizing")]);
+    await pm.mouse.up();
+    C1.midView = (await view39()).paneHeight;
+    await pm.keyboard.press("Meta+Shift+P");
+    await wait39(300);
+    checks.push(["39 C1: …pressed while the tracker's handle is dragged, the drag ends there and stores nothing, and the presentation is not left out of reach", same(C1.mid, [false, false]) && C1.midView === null]);
+    // C2 — the zoom: presenting, the lanes grow for as long as the text size does (40 px); docked they stop at 22.4 as ever.
+    const C2 = (log.zoom = {});
+    const base39 = () => pm.evaluate(() => parseFloat(getComputedStyle(document.querySelector(".tracker-pane")).fontSize));
+    for (let i = 0; i < 30; i++) await pm.keyboard.press("Meta+=");
+    C2.docked = await base39();
+    await pm.keyboard.press("Meta+Shift+P");
+    await wait39(300);
+    C2.presenting = await base39();
+    C2.areas = await pm.evaluate(() => [".pm-top", ".pm-bottom"].map((s) => parseFloat(getComputedStyle(document.querySelector(s)).fontSize)));
+    C2.stage = await pm.evaluate(() => document.querySelector(".pm-stage").getBoundingClientRect().height / document.querySelector(".tracker-pane").getBoundingClientRect().height);
+    await pm.locator(".pm-pick").click();
+    await wait39(250);
+    C2.menu = await pm.evaluate(() => {
+      const r = document.querySelector(".pm-menu").getBoundingClientRect();
+      return r.left >= 0 && r.right <= innerWidth && r.top >= 0 && r.bottom <= innerHeight;
+    });
+    await pm.keyboard.press("Escape");
+    await wait39(250);
+    C2.scrolls = await pm.evaluate(() => {
+      const s = document.querySelector(".pm-stage"), x = document.scrollingElement;
+      return s.scrollHeight >= s.clientHeight && x.scrollHeight <= innerHeight;
+    });
+    await pm.keyboard.press("Meta+0");
+    await wait39(300);
+    C2.reset = await base39();
+    checks.push(["39 C2: presenting, ⌘+ takes the lanes to 40 px where they stopped at 22.4 (docked they still do), PROJECTS and the options stopping there so the lanes keep most of the window; PROJECTS' menu stays inside the window, the page never scrolls, ⌘0 puts 14 back", near39(C2.docked, 22.4) && C2.presenting === 40 && C2.areas.every((f) => near39(f, 22.4)) && C2.stage > 0.6 && C2.menu && C2.scrolls && C2.reset === 14]);
+    // C3 — PROJECTS' Unselect All.
+    const C3 = (log.all = {});
+    const menu39 = () => pm.evaluate(() => [...document.querySelectorAll('.pm-menu [role^="menuitem"]')].map((i) => [i.textContent.trim(), i.getAttribute("aria-checked")]));
+    const labelX39 = () => pm.evaluate(() => [...document.querySelectorAll(".pm-menu .ram-label")].map((l) => +l.getBoundingClientRect().left.toFixed(1)));
+    await pm.locator(".pm-pick").click();
+    await wait39(250);
+    C3.open = await menu39();
+    C3.x = await labelX39();
+    await pm.locator('.pm-menu [role="menuitem"]').click();
+    await wait39(650);
+    C3.none = await menu39();
+    C3.gone = [await pm.locator(".pm-prow.pm-gone").count(), await pm.locator(".pm-pick").textContent(), (await view39()).present.hidden.length];
+    await pm.locator('.pm-menu [role="menuitemcheckbox"]').nth(1).click();
+    await wait39(650);
+    C3.one = await menu39();
+    await pm.locator('.pm-menu [role="menuitem"]').click();
+    await pm.locator('.pm-menu [role="menuitem"]').click();
+    await wait39(650);
+    C3.all = await menu39();
+    await pm.keyboard.press("Escape");
+    await wait39(250);
+    checks.push(["39 C3: PROJECTS opens on Unselect All, its label in line with the projects'; it hides every project and leaves the menu open, so one can be ticked next; with none shown it is Select All, which shows them all", same(C3.open, [["Unselect All", null], ["PromptFlow", "true"], ["Second", "true"]]) && new Set(C3.x).size === 1 && same(C3.none, [["Select All", null], ["PromptFlow", "false"], ["Second", "false"]]) && same(C3.gone, [2, "Projects (0 visible)", 2]) && same(C3.one, [["Unselect All", null], ["PromptFlow", "false"], ["Second", "true"]]) && same(C3.all, C3.open)]);
+    // C4 — a folded project's name undims under the pointer: at once, and back over 200 ms.
+    const C4 = (log.undim = {});
+    const NAME39 = '.tracker-project[data-project-id="tq"] .tracker-pname';
+    const name39 = () => pm.evaluate((s) => { const c = getComputedStyle(document.querySelector(s)); return [c.color, c.transitionDuration]; }, NAME39);
+    await pm.evaluate(() => document.querySelector('.tracker-project[data-project-id="tq"] .tracker-phead').click());
+    await away39();
+    C4.rest = await name39();
+    await pm.mouse.move(...(await mid39(NAME39)), { steps: 2 });
+    C4.over = await name39();
+    await away39();
+    C4.after = await name39();
+    await pm.evaluate(() => document.querySelector('.tracker-project[data-project-id="tq"] .tracker-phead').click());
+    await away39();
+    checks.push(["39 C4: a folded project's dimmed name undims while the pointer is on it — at once — and fades back over 200 ms", same(C4.rest, ["rgba(255, 255, 255, 0.45)", "0.2s"]) && same(C4.over, ["rgba(255, 255, 255, 0.86)", "0s"]) && same(C4.after, C4.rest)]);
+    // C5 — after the caret, a rule and the button that collapses the whole project.
+    const C5 = (log.collapse = {});
+    const HEAD39 = '.tracker-project[data-project-id="tp"] .tracker-phead';
+    const head39 = () =>
+      pm.evaluate((sel) => {
+        const h = document.querySelector(sel), r = (s) => h.querySelector(s).getBoundingClientRect(), m = (b) => b.top + b.height / 2;
+        const caret = r(".tracker-pcaret"), rule = r(".tracker-pdiv"), btn = r(".tracker-pall"), ico = r(".tracker-pall svg");
+        return { order: caret.right < rule.left && rule.right < btn.left, gaps: [+(rule.left - caret.right).toFixed(1), +(btn.left - rule.right).toFixed(1)], level: Math.max(...[caret, rule, btn, ico].map(m)) - Math.min(...[caret, rule, btn, ico].map(m)), rule: [rule.width, rule.height], ico: [+ico.width.toFixed(1), +ico.height.toFixed(1)], color: getComputedStyle(h.querySelector(".tracker-pall")).color, caret: getComputedStyle(h.querySelector(".tracker-pcaret")).color, tab: h.querySelector(".tracker-pall").tabIndex };
+      }, HEAD39);
+    const lanes39 = () =>
+      pm.evaluate(() => Object.fromEntries([...document.querySelectorAll(".tracker-project")].map((p) => [p.dataset.projectId, { folded: p.classList.contains("tracker-shut"), shut: [...p.querySelectorAll(".tracker-stage")].map((s) => s.classList.contains("tracker-stageshut")), open: [...p.querySelectorAll(".tracker-cell.tracker-open")].map((c) => c.dataset.phaseId) }])));
+    C5.docked = await tg.evaluate(() => document.querySelectorAll(".tracker-pall, .tracker-pdiv").length);
+    C5.rest = await head39();
+    await pm.locator('.tracker-cell[data-phase-id="tb1"] .tracker-chev').click(); // one more open, in the second stage
+    await wait39(350);
+    C5.before = await lanes39();
+    await pm.mouse.move(...(await mid39(`${HEAD39} .tracker-pall`)), { steps: 2 });
+    C5.over = await head39();
+    await pm.locator(`${HEAD39} .tracker-pall`).click();
+    await wait39(450);
+    C5.after = await lanes39();
+    await pm.locator('.tracker-stage[data-stage-id="ts"] .tracker-stoggle').click();
+    await wait39(450);
+    C5.opened = (await lanes39()).tp;
+    checks.push(["39 C5: presenting, a title row has after its caret a small upright rule and the collapse icon, lying on its side (wider than tall), level with them, in the caret's faint ink, lit by the pointer while the caret is not; docked there is none", C5.docked === 0 && C5.rest.order && same(C5.rest.gaps, [8, 8]) && C5.rest.level <= 0.6 && C5.rest.rule[0] === 1 && C5.rest.rule[1] === 14 && near39(C5.rest.ico[0], 13, 0.1) && C5.rest.ico[0] > C5.rest.ico[1] && C5.rest.color === "rgba(255, 255, 255, 0.35)" && C5.rest.color === C5.rest.caret && C5.over.color === "rgba(255, 255, 255, 0.92)" && C5.over.caret === C5.rest.caret && C5.rest.tab === -1]);
+    checks.push(["39 C5: …its click collapses every stage and phase of that project, folds nothing and touches no other project; a stage opened again shows its phases collapsed", same(C5.before.tp, { folded: false, shut: [false, false], open: ["ta0", "tb1"] }) && same(C5.after.tp, { folded: false, shut: [true, true], open: [] }) && same(C5.after.tq, C5.before.tq) && C5.before.tq.open.length === 1 && same(C5.opened, { folded: false, shut: [false, true], open: [] })]);
+    // C6 — the options dock opens under the mouse.
+    const C6 = (log.dock = {});
+    const dock39 = () => pm.evaluate(() => [document.querySelector(".pm-dock").classList.contains("pm-open"), !!document.querySelector(".pm-dockscrim")]);
+    await away39();
+    C6.rest = await dock39();
+    const dots39 = await mid39(".pm-dots");
+    await pm.mouse.move(...dots39, { steps: 3 });
+    await wait39(600);
+    C6.over = await dock39();
+    await pm.mouse.click(...dots39);
+    await wait39(100);
+    C6.clicked = await dock39();
+    await pm.keyboard.press("Escape");
+    await wait39(700);
+    C6.escaped = [...(await dock39()), await present39()];
+    await pm.mouse.move(dots39[0] + 2, dots39[1]);
+    await wait39(200);
+    C6.nudged = await dock39();
+    await away39();
+    await pm.mouse.move(...dots39, { steps: 3 });
+    await wait39(600);
+    C6.again = await dock39();
+    await pm.locator('.pm-dock [role="switch"]').nth(1).click();
+    C6.auto = (await view39()).present.autoCollapse;
+    await away39();
+    await wait39(500);
+    C6.left = await dock39();
+    checks.push(["39 C6: the mouse coming onto the three dots opens the options, with no click and no scrim, a click there leaves them open, their switches work, and leaving closes them; Esc closes them and they stay closed until the mouse has left and come back", same(C6.rest, [false, false]) && same(C6.over, [true, false]) && same(C6.clicked, [true, false]) && same(C6.escaped, [false, false, true]) && same(C6.nudged, [false, false]) && same(C6.again, [true, false]) && C6.auto === true && same(C6.left, [false, false])]);
     ranToEnd = true;
   } catch (err) {
     log.aborted = String(err?.stack ?? err).slice(0, 600);

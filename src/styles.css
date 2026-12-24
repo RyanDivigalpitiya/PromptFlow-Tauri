@@ -4259,7 +4259,9 @@ body {
 }
 
 .focus-stages {
-  max-width: 27em;
+  /* 21em of the row's font: four whole px each at the default size. The fill is moved by its own
+     width, which WebKit takes in whole px, so a cap of fractional cells would leave it short. */
+  max-width: calc(21em / 0.78);
   margin-top: 0.76em;
   font-size: 0.78em; /* `.focus-chip`'s */
   /* The layout switches on the BAR's width, not the pane's: the bar is capped and the

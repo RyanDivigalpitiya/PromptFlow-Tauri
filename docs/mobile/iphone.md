@@ -49,7 +49,9 @@ Each key of Phase 3's parity matrix (`src/spike/matrix.ts`, 130 rows across the 
 | ⌘[ / ⌘] (and ⌘⇧[ / ⌘⇧]) | Back / Forward | ‹ › in the TopBar; Back also by the swipe from the left edge (Phase 11). Each keeps a caret that was there, the keyboard up (`soft-keyboard.md` §13) |
 | ⌘O | zoom into the row the caret is in | the keyboard bar's Zoom in; a tap on the row's bullet |
 | ⌘⇧O | zoom out one level, to the zoomed row's parent or Home | partly: ‹ steps back through the history and Home goes all the way out; no single level out (below the table) |
-| ⌘E / ⌘D; ⌘↑ / ⌘↓ in a row | collapse / expand a node | its chevron, always visible on touch (Phase 11) |
+| ⌘E / ⌘D | collapse / expand a node | its chevron, always visible on touch (Phase 11) |
+| ⌘↑ / ⌘↓ in a row | the caret to the first / last row of its list (2026-12-23) | none — a scroll and a tap |
+| ⌘⇧P | Presentation Mode | none — the iPhone draws no tracker (D20) |
 | ⌘⇧E / ⌘⇧D | Collapse All / Expand All | none — decided, Q16 (per-node chevrons; drilling in) |
 | ⌘= / ⌘− (and the keypad's ⌘+) | text size | the pinch (Phase 11, D11.11) |
 | ⌘0 | Actual Text Size | none — decided, Q16 (the pinch back) |

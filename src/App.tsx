@@ -62,7 +62,7 @@ import { installKeyboard } from "./state/keyboard";
 import { installPaneDrawer } from "./state/paneDrawer";
 import { installSwitchCancels } from "./lib/switchCancels";
 import { installTouchSelection } from "./state/touchSelect";
-import { installPresentation, presentingNow, usePresenting } from "./state/presentation";
+import { installPresentation, presentingNow, togglePresentation, usePresenting } from "./state/presentation";
 import { looksLikePairingCode, PAIRING_CODE_REFUSED, PAIRING_CODE_REFUSED_MOBILE } from "./lib/pairingCode";
 
 /** While a Join waits for the hub's outline, say so — rather than show an empty outline
@@ -461,6 +461,14 @@ export default function App() {
     window.addEventListener("keydown", onSelKey, true);
     const onKey = (e: KeyboardEvent) => {
       const s = useWindowState.getState();
+      // ⌘⇧P is Play (Ryan, 2026-12-23): into Presentation Mode and out of it, so it is read before the
+      // gate below. Not over what is modal, nor over open Settings, whose Esc is not Presentation Mode's
+      // either; one press, one toggle, however long it is held.
+      if (e.metaKey && e.shiftKey && !e.altKey && !e.ctrlKey && (e.key === "p" || e.key === "P")) {
+        e.preventDefault();
+        if (!e.repeat && !templateEditorOpen() && !askOpen() && !useSettings.getState().settingsOpen) togglePresentation();
+        return;
+      }
       if (templateEditorOpen() || presentingNow()) {
         // The template editor is modal, so the outline behind it takes none of these —
         // except the font size, which scales the editor too. ⌘Z is SWALLOWED rather

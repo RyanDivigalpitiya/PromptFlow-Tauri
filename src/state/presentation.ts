@@ -1,6 +1,7 @@
 import { useSyncExternalStore } from "react";
 import { selectionOffsets } from "../lib/caret";
 import { caps, onWidthClassChange } from "../lib/platform";
+import { abortLivePress } from "../lib/pointerSession";
 import { presentationTakesEscape } from "../lib/presentation";
 import { askOpen } from "./ask";
 import { pruneIfEmptyOnDefocus } from "./controller";
@@ -97,6 +98,9 @@ function noteOutlineFocus(): NotedFocus | null {
  * drawn (no Play shows then). */
 export function enterPresentation(): boolean {
   if (presenting || !trackerPaneShownNow()) return false;
+  // ⌘⇧P can come in the middle of a mouse's drag, as Play never could: a row's, the tracker handle's, a sweep.
+  // It ends there, committing nothing behind the presentation.
+  abortLivePress();
   noted = noteOutlineFocus();
   const ws = useWindowState.getState();
   if (noted !== null) {
@@ -130,7 +134,7 @@ export function leavePresentation(restoreFocus = true): void {
   else void pruneIfEmptyOnDefocus(n.id);
 }
 
-/** Play: in, or out. */
+/** Play, or ⌘⇧P (App's window keys): in, or out. */
 export function togglePresentation(): void {
   if (presenting) leavePresentation();
   else enterPresentation();

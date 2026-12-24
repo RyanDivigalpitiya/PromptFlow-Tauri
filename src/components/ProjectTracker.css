@@ -122,6 +122,13 @@
   color: rgba(255, 255, 255, 0.45);
 }
 
+/* A folded project's name is dimmed, and undims while the pointer is on its title row (Ryan, 2026-12-23): at once,
+   and back over 200 ms, the house rule. */
+.tracker-shut .tracker-phead:hover .tracker-pname {
+  color: rgba(255, 255, 255, 0.86);
+  transition-duration: 0s;
+}
+
 /* A project's lane closes like the app's other drawers: grid rows 1fr ⇄ 0fr. The fold bleeds 18 / 14 em
    to the right, through the pane's padding, so a lane wider than the pane is cut at the pane's own
    edge and reads as "there is more". */
@@ -566,6 +573,47 @@
   transition-duration: 0s;
 }
 
+/* Presenting on the desktop, after the caret (Ryan, 2026-12-23): a small upright rule, then the button that collapses
+   every stage and phase of the project — the SPARC Design System's Sizing-Collapse, whose two triangles stand one
+   above the other, laid on its side, in the caret's faint ink and lit as the caret is. The button is the caret's
+   24 / 14 em square, so its padding is what its icon leaves; the rule stands 8 / 14 em (the row's gap) from the
+   caret's box and from the button's. The svg is sized upright, 7.64 × 13, and turned about its centre. */
+.tracker-pdiv {
+  flex: none;
+  width: 1px;
+  height: calc(14em / 14);
+  background: rgba(255, 255, 255, 0.18);
+}
+
+.tracker-pall {
+  width: calc(24em / 14);
+  height: calc(24em / 14);
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-faint);
+  transition: color 200ms ease;
+}
+
+.tracker-pall:hover {
+  color: var(--text);
+  transition-duration: 0s;
+}
+
+.tracker-pall svg {
+  display: block;
+  flex: none;
+  width: calc(7.64em / 14);
+  height: calc(13em / 14);
+  transform: rotate(90deg);
+}
+
+/* The row is one control but for this button: over it the caret, whose fold is not what a click there does, is at rest. */
+.tracker-pheadbtn:has(.tracker-pall:hover) .tracker-pcaret {
+  color: var(--text-faint);
+}
+
 /* ---- a label being edited (Phase 4, TrackerLabel.tsx) ---- */
 
 /* pt.css: "A label being edited: the label looks exactly as it did; only a cursor appears." The label's
@@ -792,6 +840,9 @@
   display: flex;
   align-items: center;
   justify-content: center;
+  /* They stop growing where the docked tracker does (22.4 px): the zoom past that is the lanes' (Ryan, 2026-12-23),
+     and at 40 px these two would take half the window from them. */
+  font-size: min(1em, 22.4px);
   padding: calc(24em / 14);
 }
 
@@ -946,6 +997,13 @@
   --ram-check-tick: #fff;
 }
 
+/* Unselect All's glyph is a tick box in the rows' own box, so its label starts where theirs do. */
+.pm-menu .ram-icon {
+  width: 0.875em;
+  height: 0.875em;
+  margin-block: 0.0625em;
+}
+
 /* ---- Presentation Mode (steps 5.3, 5.4): the project rows ---- */
 
 /* Each project sits in its row, `.pm-prow` > `.pm-prowclip` (ProjectTracker.tsx), rendered in both modes so nothing
@@ -1010,7 +1068,7 @@
 
 /* ---- Presentation Mode (step 5.6): the options dock ---- */
 
-/* pt.css's options dock (OptionsDock.tsx), in em (D17). At rest: three bare dots, no border, no fill. A click or tap
+/* pt.css's options dock (OptionsDock.tsx), in em (D17). At rest: three bare dots, no border, no fill. A mouse on them, a click or a tap
    opens them into the row of switches; the pointer leaving the row closes it into the dots again (for a finger or a
    key, a press outside: the scrim). One clock both ways: 500 ms of cubic-bezier(0.16, 1, 0.3, 1), the rows' own
    (step 5.4). The row opens from zero width (grid columns 0fr ⇄ 1fr) and its content is centred in the clip, so it
@@ -1227,6 +1285,10 @@
 :root[data-finger] .tracker-pcaret:hover,
 :root[data-finger] .tracker-pheadbtn:hover .tracker-pcaret {
   color: var(--text-faint);
+}
+
+:root[data-finger] .tracker-shut .tracker-phead:hover .tracker-pname {
+  color: rgba(255, 255, 255, 0.45);
 }
 
 /* PROJECTS under a finger (step 5.3): its sticky :hover put back to rest unless its menu is up, and an invisible hit
