@@ -356,16 +356,15 @@
   margin-left: 0;
 }
 
-/* The minus: the row pill's own look (styles.css `.row-actions.pill`) round one icon — a white wash of 0.05, the icon
-   0.55em with 0.23em on all four sides, white at 0.65 and white under the pointer (at once, fading back over 200 ms).
+/* The minus: the bare icon, nothing behind it (Ryan, trying the build, 2026-12-23: "get rid of the circle background so
+   its just the glyph bare"; it wore the row pill's wash), the pill's own size and inks — 0.55em, white at 0.65 and white
+   under the pointer (at once, fading back over 200 ms). Its 0.23em of padding on all four sides is only the press's.
    The dimming is the ICON's opacity, not its colour's alpha: its two bars overlap, and two translucent bars would
    show a brighter square where they cross. */
 .tracker-stoggle {
   flex: none;
   margin-right: var(--stage-gap);
   padding: 0.23em;
-  border-radius: 999px;
-  background: rgba(255, 255, 255, 0.05);
   color: #fff;
 }
 

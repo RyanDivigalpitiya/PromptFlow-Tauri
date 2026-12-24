@@ -93,7 +93,7 @@ import "./ProjectTracker.css";
  * the tracker in this release).
  *
  * A stage collapses too, on the desktop (Ryan, 2026-12-22; `caps.trackerStageCollapse`, `StageHead`): the pointer on
- * its line opens a round minus at the line's front, the line giving way from its left end exactly as an outline
+ * its line opens a bare minus at the line's front, the line giving way from its left end exactly as an outline
  * divider's does (`.line-actions`), and pressing it closes the stage's phases vertically, takes the line away and
  * leaves `STAGE: NAME` on the lane's centre line with the minus turned into a plus. Its state is the view's
  * (`shutStages`), so both modes share it. While a lane scrolls sideways each stage's name and minus stay at the lane's

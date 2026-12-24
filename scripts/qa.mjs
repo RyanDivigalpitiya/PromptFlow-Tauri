@@ -34107,7 +34107,7 @@ const mobileChecks = mobileSec.checks;
 
 // ---- 37. The tracker's stages: the minus on a stage's line, and its name held in view (Ryan, 2026-12-22) --------
 qaSection("37. The tracker's stages: collapse, and sticky names");
-// The desktop only (`caps.trackerStageCollapse`). The pointer on a stage's line opens a round minus at the line's front
+// The desktop only (`caps.trackerStageCollapse`). The pointer on a stage's line opens a bare minus at the line's front
 // as an outline divider's actions open; pressing it closes the stage's phases vertically, takes the line away and turns
 // the minus into a plus, `STAGE: NAME` left on the lane's centre line; a lane scrolled sideways keeps each stage's name
 // at its left edge. The same in Presentation Mode, on the same per-window state; the iPad's head is the plain one.
@@ -34247,8 +34247,8 @@ const stageFold = await (async () => {
       same(dividerClock.grid, dividerClock.sGrid) && same(dividerClock.fade, dividerClock.sFade) && between(f2.map((s) => s.slot), 0, hov.slot) && oneWay(f2.map((s) => s.slot), 1) && hov.fade === 1 && hov.togHit && eq(hov.tog[2], hov.tog[3], 0.05) && eq(hov.tog[0], rest.sa0.line[0]) && eq(hov.line[0] - rest.sa0.line[0], hov.slot) && eq(hov.line[1], rest.sa0.line[1]) && eq(hov.tog[1] + hov.tog[3] / 2, hov.headMid)]);
     checks.push([`37 S2b: the reveal moves nothing else, in any frame — the stage and the next one stay put, on a stage wider than its name and on one its name is wider than (${rest.sa2.stage[2]} → ${hov2.stage[2]} px)`,
       f2.every((s) => eq(s.stageW, rest.sa0.stage[2], 0.1) && eq(s.next, rest.sa0.next, 0.1) && eq(s.headTop, rest.sa0.headTop, 0.1)) && f2n.every((s) => eq(s.stageW, rest.sa2.stage[2], 0.1)) && hov2.togHit && hov2.line[2] >= 11]);
-    const pad = await pg.evaluate((s) => { const c = getComputedStyle(document.querySelector(`${s} .tracker-stoggle`)); return [c.paddingTop, c.paddingRight, c.paddingBottom, c.paddingLeft, c.cursor]; }, st("sas0"));
-    checks.push([`37 S2c: the button's padding is one value on all four sides (${pad.slice(0, 4).join(" ")}) and it takes the hand cursor`, new Set(pad.slice(0, 4)).size === 1 && parseFloat(pad[0]) > 2 && pad[4] === "pointer"]);
+    const pad = await pg.evaluate((s) => { const c = getComputedStyle(document.querySelector(`${s} .tracker-stoggle`)); return [c.paddingTop, c.paddingRight, c.paddingBottom, c.paddingLeft, c.cursor, c.backgroundColor, c.borderTopWidth, c.boxShadow]; }, st("sas0"));
+    checks.push([`37 S2c: the button's padding is one value on all four sides (${pad.slice(0, 4).join(" ")}) it takes the hand cursor, and it is the bare glyph, nothing drawn behind it (Ryan, 2026-12-23)`, new Set(pad.slice(0, 4)).size === 1 && parseFloat(pad[0]) > 2 && pad[4] === "pointer" && pad[5] === "rgba(0, 0, 0, 0)" && pad[6] === "0px" && pad[7] === "none"]);
     // Neither the name nor a chevron opens it, and leaving closes it.
     await pg.mouse.move((rest.sa0.key + rest.sa0.nameR) / 2, rest.sa0.headMid);
     await pg.waitForTimeout(260);
