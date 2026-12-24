@@ -45,7 +45,7 @@ export interface TrackerView {
   /** The folded projects (their lane shut), by node id. */
   readonly folded: readonly string[];
   /** The collapsed STAGES (Ryan, 2026-12-22: the minus on a stage's line), by node id: a collapsed stage
-   * draws only `STAGE: NAME` and its plus. Its phases keep their own state (`chevrons`) for when it opens
+   * draws only `STAGE 1: NAME` and its plus. Its phases keep their own state (`chevrons`) for when it opens
    * again. Only the desktop draws the button (`caps.trackerStageCollapse`), so elsewhere it is empty. */
   readonly shutStages: readonly string[];
   /** The pane's height as the user dragged it, in CSS px; null until dragged, which is the default:

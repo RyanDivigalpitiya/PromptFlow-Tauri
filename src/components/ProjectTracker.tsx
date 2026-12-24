@@ -59,7 +59,7 @@ import "./ProjectTracker.css";
  * draws it from the approved mockup (docs/project-tracker/mockup/Main.dc.html, pt.css; the CSS is
  * `ProjectTracker.css`): one block per counting project — its name and the caret that folds its lane
  * — and the lane, which scrolls sideways and bleeds through the pane's right padding: per stage a
- * head (`STAGE:`, the name, a rule) over its row of phase chevrons, and a static bar between two
+ * head (`STAGE 1:`, the name, a rule) over its row of phase chevrons, and a static bar between two
  * stages. A chevron is the clipped shape with its number disc (a completed phase's in the completion
  * green, holding the adopted Checkmark, with the struck-through PHASE n tag under it); expanded it
  * also shows the word "Phase" and the title, exactly as wide as its content.
@@ -95,7 +95,7 @@ import "./ProjectTracker.css";
  * A stage collapses too, on the desktop (Ryan, 2026-12-22; `caps.trackerStageCollapse`, `StageHead`): the pointer on
  * its line opens a bare minus at the line's front, the line giving way from its left end exactly as an outline
  * divider's does (`.line-actions`), and pressing it closes the stage's phases vertically, takes the line away and
- * leaves `STAGE: NAME` on the lane's centre line with the minus turned into a plus. Its state is the view's
+ * leaves `STAGE 1: NAME` on the lane's centre line with the minus turned into a plus. Its state is the view's
  * (`shutStages`), so both modes share it. While a lane scrolls sideways each stage's name and minus stay at the lane's
  * left edge until the stage's own end pushes them off.
  *
@@ -696,7 +696,11 @@ const sameStage = (a: TrackerStageProps, b: TrackerStageProps): boolean =>
   a.shut === b.shut &&
   a.stage.phases.every((ph) => a.expanded.has(ph.id) === b.expanded.has(ph.id) && (a.marker === ph.id) === (b.marker === ph.id));
 
-/** A stage: its head (`STAGE:`, its name upper-cased by CSS, a rule that stops short of the last
+/** A stage's key: its number in its project, the one its row's chip shows (D4; Ryan, 2026-12-23 — it was `STAGE:`).
+ * One string, so the label is one text node. */
+const stageKey = (n: number): string => `STAGE ${n}:`;
+
+/** A stage: its head (`STAGE 1:`, its name upper-cased by CSS, a rule that stops short of the last
  * chevron's point) over its row of chevrons. On the desktop the head carries the stage's minus and the
  * chevrons sit in a drawer it closes, `inert` while closed so nothing clipped away can be reached. */
 const TrackerStage = memo(function TrackerStage({ projectId, stage, expanded, marker, shut }: TrackerStageProps) {
@@ -711,7 +715,7 @@ const TrackerStage = memo(function TrackerStage({ projectId, stage, expanded, ma
     return (
       <div className="tracker-stage" data-stage-id={stage.id}>
         <div className="tracker-shead">
-          <span className="tracker-skey">STAGE:</span>
+          <span className="tracker-skey">{stageKey(stage.number)}</span>
           <StageName id={stage.id} />
           <span className="tracker-srule" />
         </div>
@@ -721,7 +725,7 @@ const TrackerStage = memo(function TrackerStage({ projectId, stage, expanded, ma
   }
   return (
     <div className={"tracker-stage" + (shut ? " tracker-stageshut" : "")} data-stage-id={stage.id}>
-      <StageHead id={stage.id} shut={shut} />
+      <StageHead id={stage.id} number={stage.number} shut={shut} />
       <div
         className="tracker-sdrawer"
         inert={shut}
@@ -737,7 +741,7 @@ const TrackerStage = memo(function TrackerStage({ projectId, stage, expanded, ma
 }, sameStage);
 
 /**
- * The desktop's stage head (Ryan, 2026-12-22). One group — `STAGE:`, the name, then the line — that is `position:
+ * The desktop's stage head (Ryan, 2026-12-22). One group — `STAGE 1:`, the name, then the line — that is `position:
  * sticky` at the lane's left edge, so a long stage scrolled sideways keeps its name, and the minus, in view until its
  * own end pushes them off. The LINE is inside that group and runs on from it, cut at the stage's end by the head's
  * `overflow-x: clip`: it always starts after the name, so nothing has to be painted behind the name to hide it (the
@@ -751,7 +755,7 @@ const TrackerStage = memo(function TrackerStage({ projectId, stage, expanded, ma
  * `left` is then the lane's width less its own, so scrolling brings in the end of the name and the minus first, and
  * holds those. CSS cannot compare the two widths, so an observer of both sets it; nothing it writes changes a size.
  */
-const StageHead = memo(function StageHead({ id, shut }: { id: string; shut: boolean }) {
+const StageHead = memo(function StageHead({ id, number, shut }: { id: string; number: number; shut: boolean }) {
   const labelRef = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     const label = labelRef.current;
@@ -768,7 +772,7 @@ const StageHead = memo(function StageHead({ id, shut }: { id: string; shut: bool
   return (
     <div className="tracker-shead tracker-sheadrun">
       <div ref={labelRef} className="tracker-slabel">
-        <span className="tracker-skey">STAGE:</span>
+        <span className="tracker-skey">{stageKey(number)}</span>
         <StageName id={id} />
         <span className="tracker-sline">
           <span className="tracker-sact">

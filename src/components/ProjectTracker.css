@@ -261,7 +261,7 @@
   initial-value: 0;
 }
 
-/* The desktop's stage head (ProjectTracker.tsx `StageHead`): `STAGE: NAME` and the line are ONE sticky group, so in a
+/* The desktop's stage head (ProjectTracker.tsx `StageHead`): `STAGE 1: NAME` and the line are ONE sticky group, so in a
    lane scrolled sideways they stay at its left edge until the stage's end pushes them off. The line runs on from the
    name, inside the group, and the head cuts it at the stage's end — `overflow-x: clip`, which unlike `hidden` makes no
    scroll container, so the group still sticks to the LANE. That is why the line never passes behind a stuck name and

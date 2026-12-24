@@ -22691,7 +22691,7 @@ const trackerPane = await (async () => {
         lane: stages.flatMap((_, si) => (si === 0 ? [`${id}s${si}`] : ["|", `${id}s${si}`])),
         stages: stages.map(([sname, phases], si) => ({
           id: `${id}s${si}`,
-          key: "STAGE:",
+          key: `STAGE ${si + 1}:`,
           name: sname,
           shown: sname.toUpperCase(),
           chevs: phases.map(([title, done], i) => ({
@@ -22753,7 +22753,7 @@ const trackerPane = await (async () => {
       for (let i = 0; i < t1.length; i++) if (!same(t1[i], WANT_T1[i])) return `${WANT_T1[i].id}: drawn ${JSON.stringify(t1[i]).slice(0, 400)} want ${JSON.stringify(WANT_T1[i]).slice(0, 400)}`;
       return null;
     })();
-    checks.push([`29 T1 (3.3; D3, D4, D5, D14): the desktop page draws the mockup's four projects and this step's two, in root order (${t1.map((p) => p.id).join(", ")}) — each name its node's first line (${JSON.stringify(t1[0]?.name)}), its caret "Collapse …" and expanded; per stage "STAGE:" and its name, as typed in the DOM and upper-cased only on screen ("${t1[4]?.stages[0]?.name}" shows "${t1[4]?.stages[0]?.shown}"), a static bar between two stages and none after the last (${JSON.stringify(t1[0]?.lane)}); per phase its number restarting at 1 in each stage, closing up round a notPhase child and a divider (lx: ${t1[4]?.stages[0]?.chevs.map((c) => c.disc).join(" ")}), two-digit discs from 10, a completed phase's disc the check with no number and its struck-through PHASE n tag under it, the title its first line ("${t1[1]?.stages[0]?.chevs[1]?.title}"), each project's first incomplete phase expanded and no other (${t1.map((p) => p.stages.flatMap((s) => s.chevs).find((c) => c.open)?.id ?? "none").join(", ")}); a project's plain child and a stageless project's lane draw nothing${t1Diff ? ` — DIFF ${t1Diff}` : ""}`, t1Diff === null]);
+    checks.push([`29 T1 (3.3; D3, D4, D5, D14): the desktop page draws the mockup's four projects and this step's two, in root order (${t1.map((p) => p.id).join(", ")}) — each name its node's first line (${JSON.stringify(t1[0]?.name)}), its caret "Collapse …" and expanded; per stage "STAGE n:", n its number from 1 in each project, and its name, as typed in the DOM and upper-cased only on screen ("${t1[4]?.stages[0]?.name}" shows "${t1[4]?.stages[0]?.shown}"), a static bar between two stages and none after the last (${JSON.stringify(t1[0]?.lane)}); per phase its number restarting at 1 in each stage, closing up round a notPhase child and a divider (lx: ${t1[4]?.stages[0]?.chevs.map((c) => c.disc).join(" ")}), two-digit discs from 10, a completed phase's disc the check with no number and its struck-through PHASE n tag under it, the title its first line ("${t1[1]?.stages[0]?.chevs[1]?.title}"), each project's first incomplete phase expanded and no other (${t1.map((p) => p.stages.flatMap((s) => s.chevs).find((c) => c.open)?.id ?? "none").join(", ")}); a project's plain child and a stageless project's lane draw nothing${t1Diff ? ` — DIFF ${t1Diff}` : ""}`, t1Diff === null]);
 
     /** Every size the pane draws that pt.css states, in px, on page `pg`: its project np and its first stage
      * (the mockup's SPARC Neptune: three completed phases, the 4th expanded, the 5th collapsed), lx's 10th
@@ -35332,6 +35332,17 @@ const polish2 = await (async () => {
     checks.push(["39 B1: …and a click with a drag right after it is the drag, though WebKit ends it with a dblclick: the open pane is resized, the shut one opened", T.dbls === 3 && T.clickDrag.h === T.dragged.h + 60 && T.clickDrag.view === T.clickDrag.h && T.shutAgain.h === 0 && T.clickDragOpen.h > 150 && !T.clickDragOpen.shut]);
     checks.push(["39 B1: a double-click on the tracker's handle snaps the pane fully shut (stored as a drag to the top stores it), out of reach, a label's edit ended with it; one click does nothing", T.before.h > 200 && T.single.h === T.before.h && T.single.view === null && T.shut.h === 0 && T.shut.shut && T.shut.inert && T.shut.view === 0 && same(T.editing, [1, 0])]);
     checks.push(["39 B1: …one way only — a double-click on the shut pane's handle leaves it shut, and a drag down opens it", T.again.h === 0 && T.again.view === 0 && T.dragged.h > 150 && !T.dragged.shut && T.dragged.view === T.dragged.h]);
+    // …and the stages' labels, numbered as their rows' chips are, live.
+    const keys39 = () => tg.evaluate(() => Object.fromEntries([...document.querySelectorAll(".tracker-project")].map((p) => [p.dataset.projectId, [...p.querySelectorAll(".tracker-stage")].map((s) => [s.dataset.stageId, s.querySelector(".tracker-skey").textContent])])));
+    const chip39 = (id) => tg.evaluate((id) => document.querySelector(`.node-row[data-node-id="${id}"] .tracker-chip`)?.dataset.chip ?? null, id); // the word is CSS content
+    const K = (log.keys = { rest: await keys39(), chips: [await chip39("ts"), await chip39("tm")] });
+    await tg.evaluate(async () => {
+      const { mirror } = await window.__PF_APP_IMPORT("/src/state/mirror.ts");
+      window.__PF_QA_DELTA([{ type: "upsert", node: { ...mirror.get("tm"), position: -512 } }]);
+    });
+    await tg.waitForTimeout(200);
+    Object.assign(K, { moved: await keys39(), movedChips: [await chip39("ts"), await chip39("tm")] });
+    checks.push(["39 B3: a stage's label carries its number, STAGE 1:, STAGE 2:, from 1 in each project — the number on its row's chip — and moving a stage renumbers both at once", same(K.rest, { tp: [["ts", "STAGE 1:"], ["tm", "STAGE 2:"]], tq: [["tr", "STAGE 1:"]] }) && same(K.chips, ["STAGE 1", "STAGE 2"]) && same(K.moved, { tp: [["tm", "STAGE 1:"], ["ts", "STAGE 2:"]], tq: [["tr", "STAGE 1:"]] }) && same(K.movedChips, ["STAGE 2", "STAGE 1"])]);
     log.bar = await tg.evaluate(() => {
       const row = document.querySelector(".focus-row"), cs = (el) => getComputedStyle(el), h = (el) => +el.getBoundingClientRect().height.toFixed(2);
       const chip = row.querySelector(".focus-chip-phase"), seg = [...row.querySelectorAll(".focus-stage")], label = seg[0].querySelector(".focus-stage-long"), track = row.querySelector(".focus-stage-track");
