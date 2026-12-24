@@ -1837,6 +1837,27 @@ body {
   transition-duration: 0s;
 }
 
+/* The desktop prompt's + at the panel's foot (Ryan, 2026-12-23): the pill's own + — its size, its
+   colours, its padding on all four sides, the hand — with no pill round it. It shows and goes with
+   the pill, at once. */
+.row-actions.foot {
+  transition: none;
+}
+
+.row-actions.foot .row-action {
+  font-size: 1em;
+  height: auto;
+  padding: 0.23em;
+  color: rgba(255, 255, 255, 0.65);
+  cursor: pointer;
+  transition: color 200ms ease;
+}
+
+.row-actions.foot .row-action:hover {
+  color: #fff;
+  transition-duration: 0s;
+}
+
 .firstline:hover .chevron,
 .prompt-wrap:hover .chevron {
   color: var(--text-dim);
@@ -1931,7 +1952,8 @@ body {
 }
 
 /* A prompt's cluster runs DOWN the panel's trailing edge instead of hugging one text
-   line: zoom + ⋯ flush with the panel's top edge, the "+" flush with its bottom. It
+   line: the desktop's pill (on mobile zoom + ⋯) flush with the panel's top edge, a "+" flush
+   with its bottom. It
    stretches to the panel because the panel is the tallest item on the flex line — the
    wrap's `align-items: flex-start` is overridden for this one item. Nothing else in the
    row can grow the line, so the stretch always resolves to the panel's own height.

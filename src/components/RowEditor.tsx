@@ -58,7 +58,7 @@ import {
   noteCaret,
   noteCaretLeaving,
   performDecision,
-  setCollapsed,
+  focusListEnd,
   setKindGuarded,
   toggleHighlight,
 } from "../state/controller";
@@ -819,8 +819,9 @@ export const RowEditor = memo(function RowEditor(p: RowEditorProps) {
       return;
     }
 
-    // ⌘↑ collapse / ⌘↓ expand the node the caret is in (NodeTextView keyDown
-    // parity). A childless node falls through to the native caret jump.
+    // ⌘↑ / ⌘↓ take the caret to the first / last row of this row's own list (Ryan, 2026-12-23;
+    // they were the Swift app's collapse / expand, which ⌘E / ⌘D still are). With nowhere to go
+    // the key falls through to the native caret jump, to the start or the end of the text.
     if (
       meta &&
       !e.altKey &&
@@ -828,10 +829,7 @@ export const RowEditor = memo(function RowEditor(p: RowEditorProps) {
       !e.shiftKey &&
       (e.key === "ArrowUp" || e.key === "ArrowDown")
     ) {
-      if (mirror.hasChildren(p.nodeId)) {
-        e.preventDefault();
-        setCollapsed(p.nodeId, e.key === "ArrowUp");
-      }
+      if (focusListEnd(p.nodeId, e.key === "ArrowUp" ? -1 : 1)) e.preventDefault();
       return;
     }
 

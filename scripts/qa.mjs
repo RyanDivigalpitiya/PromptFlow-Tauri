@@ -746,11 +746,12 @@ const inkOffsets = await topDivider.evaluate((el) => {
   };
 });
 
-// ---- 2. Prompt: one pill along the panel's top edge ---------------------------
-qaSection("2. Prompt: one pill along the panel's top edge");
+// ---- 2. Prompt: one pill along the panel's top edge, a bare + at its foot -------
+qaSection("2. Prompt: one pill along the panel's top edge, a bare + at its foot");
 // Until 2026-12-19 a prompt's cluster ran DOWN the panel's edge (zoom + ⋯ at its top, the + at its
 // foot). Ryan's mockup puts the three in ONE pill, so on the desktop they run along the top edge,
-// after the chevron (mobile keeps the split: section 21's G4-3 pins it there).
+// after the chevron (mobile keeps the split: section 21's G4-3 pins it there). Since 2026-12-23 the
+// desktop has a + at the foot again as well, the bare icon with no pill round it.
 const promptRow = rowOf("helpful coding agent");
 await promptRow.hover();
 await page.waitForTimeout(300);
@@ -765,9 +766,16 @@ const prompt = await promptRow.evaluate((el) => {
       buttons: [...g.querySelectorAll("button")].map((b) => b.getAttribute("aria-label")),
     };
   });
+  const add = (b) => {
+    const cs = getComputedStyle(b), i = b.querySelector("svg").getBoundingClientRect();
+    return { color: cs.color, cursor: cs.cursor, pad: [cs.paddingTop, cs.paddingRight, cs.paddingBottom, cs.paddingLeft].map(parseFloat), icon: [+i.width.toFixed(2), +i.height.toFixed(2)] };
+  };
+  const foot = el.querySelector(".row-actions.foot"), fcs = getComputedStyle(foot), fb = foot.querySelector("button"), fr = fb.getBoundingClientRect();
   return {
-    panel: { top: +panel.top.toFixed(1), bottom: +panel.bottom.toFixed(1) },
+    panel: { top: +panel.top.toFixed(1), bottom: +panel.bottom.toFixed(1), right: +panel.right.toFixed(1) },
     groups,
+    foot: { opacity: fcs.opacity, bg: fcs.backgroundColor, left: fr.left, hit: fb.contains(document.elementFromPoint(fr.left + fr.width / 2, fr.top + fr.height / 2)), ...add(fb) },
+    pillAdd: add(el.querySelector(".row-actions.pill .row-action-add")),
   };
 });
 await shot("prompt-hover", promptRow);
@@ -13009,6 +13017,8 @@ const touch = await (async () => {
       slotWidths: [...document.querySelectorAll(".row-action")].filter((b) => b.style.width).length,
       actions: document.querySelectorAll(".row-actions").length,
       pills: document.querySelectorAll(".row-actions.pill").length,
+      feet: document.querySelectorAll(".row-actions.foot").length,
+      prompts: document.querySelectorAll(".node-row.kind-promptDraft").length,
       promptLines: p ? [...p.querySelectorAll(":scope > .cluster-line")].map((l) => [...l.querySelectorAll(".row-action")].map((b) => b.getAttribute("aria-label"))) : null,
       spread: document.querySelectorAll(".spread, .cluster-rest").length,
       vars: [...document.querySelectorAll(".node-row")].filter((r) => r.style.getPropertyValue("--pf-act-w")).length,
@@ -13025,7 +13035,7 @@ const touch = await (async () => {
   checks.push(["touch G4-3b: …and the column under a focused prompt's chevron is no button — its own tap region (.cluster-rest), where iOS's approximation re-aims nothing", g4b.chevCol?.length === 3 && g4b.chevCol.every((p) => !/row-action|chevron/.test(p.hit?.cls ?? "") && !!p.ios && /cluster-rest/.test(p.ios.el) && !/row-action|chevron/.test(p.ios.cls))]);
   checks.push(["touch G4-3b: …and on an UNFOCUSED parent (inline, and a prompt) the chevron's slot and the room after it are the chevron's, and the inert actions' slots the forwarder's (focus at the end), hit and approximation alike — in the row's padding over them the row itself, never a button", ["n1-unfocused", "n3b-unfocused"].every((k) => g4b.scan[k].n > 40 && g4b.scan[k].misses === 0)]);
   checks.push(["touch G4-3b: …under a TALL prompt's run the column is its own tap region (.cluster-rest): a hit there is no button, and iOS's approximation does not re-aim it onto one", g4bTallPts.length >= 3 && g4bTall.rest.b - g4bTall.rest.t > 40 && g4bTallPts.every((p) => p.hit && !/row-action|chevron/.test(p.hit.cls) && p.ios && /cluster-rest/.test(p.ios.el) && !/row-action|chevron/.test(p.ios.cls))]);
-  checks.push(["touch G4-3b (desktop): the Mac's cluster is its pill (Ryan's 2026-12-19 mockup) — every row's +, zoom and ⋯ in one, no slot width, a prompt's three in one run along its top edge — and no spread class, rest region, room or row numbers", g4bDesk.actions > 0 && g4bDesk.pills === g4bDesk.actions && g4bDesk.slotWidths === 0 && JSON.stringify(g4bDesk.promptLines) === '[["Add node","Zoom in","Node menu"]]' && g4bDesk.spread === 0 && g4bDesk.vars === 0 && g4bDesk.margins === 0]);
+  checks.push(["touch G4-3b (desktop): the Mac's cluster is its pill (Ryan's 2026-12-19 mockup) — every row's +, zoom and ⋯ in one, no slot width, a prompt's three in one run along its top edge and a bare + at its foot (2026-12-23) — and no spread class, rest region, room or row numbers", g4bDesk.actions > 0 && g4bDesk.pills === g4bDesk.actions - g4bDesk.feet && g4bDesk.feet === g4bDesk.prompts && g4bDesk.slotWidths === 0 && JSON.stringify(g4bDesk.promptLines) === '[["Add node","Zoom in","Node menu"],["Add node"]]' && g4bDesk.spread === 0 && g4bDesk.vars === 0 && g4bDesk.margins === 0]);
   checks.push(["touch G4-3b: a finger's tap 14 px off a control's centre toward its neighbour acts as THAT control — the chevron collapses, + adds, zoom drills (from either side), ⋯ opens the menu", g4bTaps["chevron+14"].did === "chevron" && g4bTaps["add+14"].did === "add" && g4bTaps["zoom-14"].did === "zoom" && g4bTaps["zoom+14"].did === "zoom" && g4bTaps["menu-14"].did === "menu"]);
 
   // ---- gate 4 · G4-3 (b), the review: the spread only where the window can afford it -------------
@@ -35139,6 +35149,105 @@ const mobileCaret = await (async () => {
 })();
 const mobileCaretChecks = mobileCaret.checks;
 
+// ---- 39. Polish Round 2 (Ryan, 2026-12-23) --------
+qaSection("39. Polish Round 2");
+// His second list of small asks, one block each. Outline: the + at the end of a list, ⌘↑ / ⌘↓ (the kind rule and the
+// jump's rules are vitest's, `state/caretKeep.test.ts`; here is what a real press sends and where the real caret lands).
+const polish2 = await (async () => {
+  const checks = [];
+  const log = {};
+  const pages = [];
+  let ranToEnd = false;
+  const same = (a, c) => JSON.stringify(a) === JSON.stringify(c);
+  const APP39 = `window.__PF_APP_IMPORT = (path) => { const hit = performance.getEntriesByType("resource").map((e) => e.name).filter((n) => new URL(n).pathname === path).pop(); return import(hit ?? path); };`;
+  const open39 = async (nodes, persisted, opts = {}) => {
+    const pg = await b.newPage({ viewport: { width: 1200, height: 860 }, deviceScaleFactor: 2, colorScheme: "dark", ...opts });
+    pages.push(pg);
+    pg.on("pageerror", (e) => errors.push(String(e)));
+    pg.on("console", (m) => {
+      if (m.type() === "error") errors.push(m.text());
+    });
+    await pg.addInitScript(tauriStub, { rev: 1, nodes, canUndo: false, canRedo: false });
+    const win = { collapsed: [], hideCompleted: false, fontSize: 14, drill: null, focusPaneExpanded: false, focusPaneLayout: "sidebar", focusSidebarWidth: 280, focusTopHeight: null, tracker: { v: 1 }, ...persisted };
+    await pg.addInitScript(`${APP39} if (!localStorage.getItem("pf.win.main")) localStorage.setItem("pf.win.main", ${JSON.stringify(JSON.stringify(win))});`);
+    await pg.goto(URL_, { waitUntil: "domcontentloaded" });
+    await pg.waitForSelector(".node-row", { timeout: 15000 });
+    await pg.addStyleTag({ content: `html,body{background:#151517 !important}` });
+    await pg.waitForTimeout(400);
+    return pg;
+  };
+  const calls39 = (pg, cmds) => pg.evaluate((cmds) => window.__PF_QA_CALLS.filter((c) => cmds.includes(c.cmd)).map((c) => [c.cmd, c.args]), cmds);
+  try {
+    // ---- the outline ----
+    const OUT39 = [
+      node("oa", null, 0, "Alpha", "bulletPoint"),
+      node("ob", null, 1024, "Bravo", "bulletPoint"),
+      node("ob1", "ob", 0, "first\nof two lines", "checkbox"),
+      node("ob2", "ob", 1024, "middle", "bulletPoint"),
+      node("ob3", "ob", 2048, "last here", "promptDraft"),
+      node("oz", null, 2048, "Zulu", "checkbox"),
+    ];
+    const pg = await open39(OUT39, {});
+    // A list's own + (Ryan: "match type of last VISIBLE node in list, not always a bullet").
+    await pg.locator(".bottom-add .add-child-btn").click();
+    await pg.locator(".add-child-row .add-child-btn").first().click();
+    log.plus = await calls39(pg, ["append_root", "append_child"]);
+    checks.push(["39 A1: the + at the end of the outline asks for the last root's kind (a checkbox), the one under a parent's children for theirs (a prompt)", same(log.plus, [["append_root", { kind: "checkbox" }], ["append_child", { parent: "ob", kind: "promptDraft" }]])]);
+    // ⌘↑ / ⌘↓ with the real caret.
+    const caret39 = () =>
+      pg.evaluate(() => {
+        const el = document.activeElement, row = el?.closest?.(".node-row[data-node-id]")?.dataset.nodeId ?? null;
+        const s = getSelection();
+        if (!row || !s.rangeCount) return { row, at: null };
+        const r = s.getRangeAt(0).cloneRange();
+        r.setStart(el, 0);
+        return { row, at: r.toString().length };
+      });
+    const press39 = async (k) => {
+      await pg.keyboard.press(k);
+      await pg.waitForTimeout(120);
+      return caret39();
+    };
+    const bb = await pg.locator('.node-row[data-node-id="ob2"] .node-text-wrap').boundingBox();
+    await pg.mouse.click(bb.x + 14, bb.y + bb.height / 2);
+    await pg.waitForTimeout(120);
+    const L = (log.jump = {});
+    L.start = (await caret39()).row;
+    L.up = await press39("Meta+ArrowUp");
+    await pg.keyboard.press("ArrowRight");
+    L.upAgain = await press39("Meta+ArrowUp");
+    L.down = await press39("Meta+ArrowDown");
+    await pg.keyboard.press("ArrowLeft");
+    L.downAgain = await press39("Meta+ArrowDown");
+    checks.push(["39 A2: ⌘↑ in a nested row takes the caret to the start of the first row of ITS list, ⌘↓ to the end of the last", L.start === "ob2" && same(L.up, { row: "ob1", at: 0 }) && same(L.down, { row: "ob3", at: 9 })]);
+    checks.push(["39 A2: …and there already, the key is WebKit's: the start, or the end, of the row's own text", same(L.upAgain, { row: "ob1", at: 0 }) && same(L.downAgain, { row: "ob3", at: 9 })]);
+    // On a parent: they were collapse / expand; ⌘E / ⌘D still are.
+    const pb = await pg.locator('.node-row[data-node-id="ob"] .node-text-wrap').boundingBox();
+    await pg.mouse.click(pb.x + 14, pb.y + pb.height / 2);
+    await pg.waitForTimeout(120);
+    const drawn = () => pg.locator('.node-row[data-node-id="ob2"]').count();
+    L.parentUp = [await press39("Meta+ArrowUp"), await drawn()];
+    await pg.mouse.click(pb.x + 14, pb.y + pb.height / 2);
+    await pg.waitForTimeout(120);
+    L.parentDown = [await press39("Meta+ArrowDown"), await drawn()];
+    await pg.mouse.click(pb.x + 14, pb.y + pb.height / 2);
+    await pg.keyboard.press("Meta+e");
+    await pg.waitForTimeout(900);
+    L.collapsed = await drawn();
+    await pg.keyboard.press("Meta+d");
+    await pg.waitForTimeout(900);
+    L.expanded = await drawn();
+    checks.push(["39 A3: on a parent ⌘↑ / ⌘↓ jump too and collapse nothing (Alpha, Zulu); ⌘E / ⌘D still collapse and expand it", same(L.parentUp, [{ row: "oa", at: 0 }, 1]) && same(L.parentDown, [{ row: "oz", at: 4 }, 1]) && L.collapsed === 0 && L.expanded === 1]);
+    ranToEnd = true;
+  } catch (err) {
+    log.aborted = String(err?.stack ?? err).slice(0, 600);
+  }
+  for (const pg of pages) await pg.close().catch(() => {});
+  checks.push([`39: every step of the section ran to its end${log.aborted ? ` (aborted: ${log.aborted})` : ""}`, ranToEnd]);
+  return { checks, log };
+})();
+const polish2Checks = polish2.checks;
+
 // ---- Report ------------------------------------------------------------------
 qaSection('Report');
 const eq = (a, b, tol = 0.6) => Math.abs(a - b) <= tol;
@@ -35163,7 +35272,9 @@ const checks = [
   ["divider: clip width interpolates (>4 distinct frames)", new Set(sweep).size > 4],
   ["divider: the rule IS the row centre (the reference the glyphs align to)", Math.abs(inkOffsets.rule) <= 0.1],
   ["divider: the + and the ⋯ are INK-centred on the row (their SVG paths' boxes)", Math.abs(inkOffsets.plus) <= 0.35 && Math.abs(inkOffsets.menu) <= 0.35],
-  ["prompt: ONE cluster group on the desktop (Ryan's 2026-12-19 pill)", prompt.groups.length === 1],
+  ["prompt: two cluster groups on the desktop — the pill (Ryan, 2026-12-19) and a + at the foot (Ryan, 2026-12-23)", prompt.groups.length === 2 && JSON.stringify(prompt.groups[1].buttons) === '["Add node"]'],
+  ["prompt: the foot's + is flush with the panel's bottom edge, against its right side", eq(prompt.groups[1].bottom, prompt.panel.bottom, 1) && prompt.foot.left >= prompt.panel.right && prompt.foot.left - prompt.panel.right < 8],
+  ["prompt: the foot's + is the bare icon (no fill), the pill's own + to the px: size, colour, equal padding, the hand; shown with the pill and hit", prompt.foot.opacity === "1" && prompt.foot.hit && prompt.foot.bg === "rgba(0, 0, 0, 0)" && JSON.stringify(prompt.foot.icon) === JSON.stringify(prompt.pillAdd.icon) && prompt.foot.color === prompt.pillAdd.color && prompt.foot.cursor === "pointer" && new Set(prompt.foot.pad).size === 1 && prompt.foot.pad[0] > 0],
   ["prompt: the group is flush with the panel's top edge", eq(prompt.groups[0].top, prompt.panel.top, 1)],
   ["prompt: the group is + then zoom then ⋯", JSON.stringify(prompt.groups[0].buttons) === '["Add node","Zoom in","Node menu"]'],
   ["bullet: one horizontal run, + then zoom then ⋯", JSON.stringify(bullet.btns.map((b) => b.label)) === '["Add node","Zoom in","Node menu"]'],
@@ -35417,6 +35528,7 @@ const checks = [
   ...mobileChecks,
   ...stageFoldChecks,
   ...mobileCaretChecks,
+  ...polish2Checks,
   ["no page errors" + (errors.length ? `: ${JSON.stringify(errors.slice(0, 3))}` : ""), errors.length === 0],
 ];
 console.log("\nrest    :", JSON.stringify(rest));
@@ -35496,6 +35608,7 @@ console.log("nav     :", JSON.stringify(navSec.log));
 console.log("mobile  :", JSON.stringify(mobileSec.log));
 console.log("stages  :", JSON.stringify(stageFold.log));
 console.log("mcaret  :", JSON.stringify(mobileCaret.log));
+console.log("polish2 :", JSON.stringify(polish2.log));
 if (errors.length) console.log("errors  :", errors.slice(0, 5));
 console.log();
 let failed = 0;

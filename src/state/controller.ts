@@ -693,15 +693,50 @@ export async function addRelative(nodeId: string) {
   await addRow(() => api.insertNewNodeRelative(nodeId, isDrillRoot, s.hideCompleted));
 }
 
+/** `parent`'s children (the roots for null) as this window draws them: the flatten's own rule, a completed
+ * one hidden under Hide Completed unless it is kept visible. */
+function drawnChildren(parent: string | null): string[] {
+  const s = ws();
+  return mirror.childrenOf(parent).filter((id) => {
+    const n = mirror.get(id);
+    return n !== undefined && !(s.hideCompleted && n.isCompleted && !s.keepVisible.has(id));
+  });
+}
+
+/** The kind a "+" at the END of `parent`'s list makes (Ryan, 2026-12-23): the last row of that list he can
+ * SEE, a divider giving a bullet as everywhere (`inheritableKind`). With none to see it is the parent's own
+ * kind — never a hidden row's, the store's rule for a new top child (`top_child_kind`) — and a bullet in an
+ * empty outline. */
+function listEndKind(parent: string | null): NodeKind {
+  const model = drawnChildren(parent).pop() ?? parent;
+  const node = model === null ? undefined : mirror.get(model);
+  return node ? inheritableKind(node.kind) : "bulletPoint";
+}
+
 /** The per-level "+" placeholder at the bottom of an expanded child list. */
 export async function appendChildAt(parentId: string) {
-  await addRow(() => api.appendChild(parentId));
+  await addRow(() => api.appendChild(parentId, listEndKind(parentId)));
 }
 
 /** The bottom-of-list "+" placeholder: append a root (or a child of the drill root). */
 export async function addAtBottom() {
   const { drill } = ws();
-  await addRow(() => (drill ? api.appendChild(drill) : api.appendRoot()));
+  const kind = listEndKind(drill);
+  await addRow(() => (drill ? api.appendChild(drill, kind) : api.appendRoot(kind)));
+}
+
+/** ⌘↑ / ⌘↓ in a row (Ryan, 2026-12-23): the caret to the FIRST row of the list `nodeId` is in, at its start,
+ * or to the LAST, at its end — its own siblings as this window draws them, a divider stepped over (it has no
+ * editor). False when there is nowhere to go — the row is that one already, or it is the drill root, whose
+ * siblings are not drawn — so the key stays WebKit's: the start or the end of the row's own text. */
+export function focusListEnd(nodeId: string, dir: -1 | 1): boolean {
+  const node = mirror.get(nodeId);
+  if (!node || ws().drill === nodeId) return false;
+  const rows = drawnChildren(node.parent).filter((id) => mirror.get(id)?.kind !== "line");
+  const target: string | undefined = rows[dir < 0 ? 0 : rows.length - 1];
+  if (target === undefined || target === nodeId) return false;
+  ws().focusNode(target, "main", dir < 0 ? { type: "start" } : { type: "end" });
+  return true;
 }
 
 export async function setKindGuarded(nodeId: string, kind: NodeKind) {
@@ -847,7 +882,7 @@ export function toggleCollapse(id: string) {
   );
 }
 
-/** Animated set-collapsed — ⌘E/⌘D and ⌘↑/⌘↓ on a focused parent. No-op if unchanged. */
+/** Animated set-collapsed — ⌘E/⌘D on a focused parent. No-op if unchanged. */
 export function setCollapsed(id: string, value: boolean) {
   const s = ws();
   // The drill root is always shown expanded and can't be collapsed (the chevron locks

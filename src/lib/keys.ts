@@ -77,7 +77,7 @@ export function resolveKey(key: EditorKey, ctx: KeyContext): KeyDecision {
     case "deleteBackward":
       return ctx.caretAtStartEmpty ? "deleteEmpty" : "passthrough";
     case "moveUp":
-      // ⌥Up is move-node, ⌘Up is collapse — both resolved in keyDown before this
+      // ⌥Up is move-node, ⌘Up is the jump to the list's first row — both resolved in keyDown before this
       // (the Swift KeyRouting cmd/opt passthrough).
       if (ctx.opt || ctx.cmd) return "passthrough";
       return ctx.atFirstLine ? "arrowUp" : "passthrough";

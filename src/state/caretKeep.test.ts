@@ -772,3 +772,97 @@ describe("the Mac, unchanged: it waits, and it makes a caret where there was non
     expect(w.ws().focusId).toBe("a");
   });
 });
+
+// Ryan, 2026-12-23, the Mac and mobile alike.
+describe("the \"+\" at the end of a list makes what the last row he can see is", () => {
+  const kinds = () => sent.filter((c) => c.cmd === "appendRoot" || c.cmd === "appendChild").map((c) => c.args[c.args.length - 1]);
+  const LIST = (...extra: NodeRec[]) => [rec("a", null, 0, "Alpha"), rec("p", null, 1024, "Papa", { kind: "promptDraft" }), rec("p1", "p", 0, "one", { kind: "checkbox" }), rec("t", null, 2048, "Tango", { kind: "checkbox" }), ...extra];
+
+  it("the outline's: the last root's kind, whatever is nested under it", async () => {
+    const w = await open(MAC, LIST(rec("t1", "t", 0, "deep", { kind: "promptDraft" })));
+    await w.ctl.addAtBottom();
+    expect(kinds()).toEqual(["checkbox"]);
+  });
+
+  it("a nested list's: that list's last row, not the parent's kind or the outline's", async () => {
+    const w = await open(MAC, LIST());
+    await w.ctl.appendChildAt("p");
+    expect(sent[sent.length - 1]).toEqual({ cmd: "appendChild", args: ["p", "checkbox"] });
+  });
+
+  it("zoomed in, the list is the zoomed row's children", async () => {
+    const w = await open(MAC, LIST());
+    w.ws().drillIn("p");
+    await w.ctl.addAtBottom();
+    expect(sent[sent.length - 1]).toEqual({ cmd: "appendChild", args: ["p", "checkbox"] });
+  });
+
+  it("a completed row hidden by Hide Completed is not seen; one shown, or kept visible, is", async () => {
+    const w = await open(MAC, LIST(rec("z", null, 4096, "Zulu", { kind: "promptDraft", isCompleted: true })));
+    await w.ctl.addAtBottom();
+    w.useWindowState.setState({ hideCompleted: true });
+    await w.ctl.addAtBottom();
+    w.useWindowState.setState({ keepVisible: new Set(["z"]) });
+    await w.ctl.addAtBottom();
+    expect(kinds()).toEqual(["promptDraft", "checkbox", "promptDraft"]);
+  });
+
+  it("every child hidden: the parent's own kind; an outline with nothing to see: a bullet; after a divider: a bullet", async () => {
+    const w = await open(MAC, [rec("p", null, 0, "Papa", { kind: "checkbox" }), rec("p1", "p", 0, "one", { kind: "promptDraft", isCompleted: true })]);
+    w.useWindowState.setState({ hideCompleted: true });
+    await w.ctl.appendChildAt("p");
+    expect(kinds()).toEqual(["checkbox"]);
+    off();
+    const none = await open(MAC, []);
+    await none.ctl.addAtBottom();
+    expect(kinds().pop()).toBe("bulletPoint");
+    off();
+    const line = await open(MAC, LIST(rec("l", null, 4096, "", { kind: "line" })));
+    await line.ctl.addAtBottom();
+    expect(kinds().pop()).toBe("bulletPoint");
+  });
+});
+
+describe("⌘↑ / ⌘↓: the first and the last row of the caret's own list", () => {
+  it("among the roots, past everything nested between; at the end already, the key is left alone", async () => {
+    const w = await open(MAC);
+    w.edit("c");
+    expect(w.ctl.focusListEnd("c", -1)).toBe(true);
+    expect(w.at()).toEqual(["a", START]);
+    expect(w.ctl.focusListEnd("a", -1)).toBe(false);
+    expect(w.at()).toEqual(["a", START]);
+    expect(w.ctl.focusListEnd("a", 1)).toBe(true);
+    expect(w.at()).toEqual(["d", END]);
+    expect(w.ctl.focusListEnd("d", 1)).toBe(false);
+  });
+
+  it("in a nested list it stays in that list, and an only child goes nowhere", async () => {
+    const w = await open(MAC);
+    w.edit("b2");
+    expect(w.ctl.focusListEnd("b2", -1)).toBe(true);
+    expect(w.at()).toEqual(["b1", START]);
+    expect(w.ctl.focusListEnd("b1", 1)).toBe(true);
+    expect(w.at()).toEqual(["b2", END]);
+    expect([w.ctl.focusListEnd("b21", -1), w.ctl.focusListEnd("b21", 1)]).toEqual([false, false]);
+  });
+
+  it("dividers and hidden completed rows at the ends are stepped over", async () => {
+    const w = await open(MAC, [rec("l0", null, -1, "", { kind: "line" }), rec("done", null, 0, "Done", { isCompleted: true }), ...TREE().filter((n) => n.id !== "a"), rec("l1", null, 9000, "", { kind: "line" })]);
+    w.useWindowState.setState({ hideCompleted: true });
+    w.draw();
+    w.edit("c");
+    expect(w.ctl.focusListEnd("c", -1)).toBe(true);
+    expect(w.at()[0]).toBe("b");
+    expect(w.ctl.focusListEnd("b", 1)).toBe(true);
+    expect(w.at()[0]).toBe("d");
+  });
+
+  it("the zoomed row's own list is not on screen: its key is left alone, its children's is not", async () => {
+    const w = await open(MAC);
+    w.ws().drillIn("b");
+    w.draw();
+    expect([w.ctl.focusListEnd("b", -1), w.ctl.focusListEnd("b", 1)]).toEqual([false, false]);
+    expect(w.ctl.focusListEnd("b1", 1)).toBe(true);
+    expect(w.at()[0]).toBe("b2");
+  });
+});

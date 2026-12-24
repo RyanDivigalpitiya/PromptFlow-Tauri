@@ -38,7 +38,7 @@ import { IconPlusRoundedCorners } from "../icons/IconPlusRoundedCorners";
  * `layout` picks the arrangement, never WHICH buttons exist (that stays per-kind):
  *   • "inline" — one horizontal run after the text (bullets, checkboxes, dividers).
  *   • "prompt" — on the desktop one run along the panel's TOP edge, the chevron and then the
- *     pill (`caps.rowActionsPill`). On mobile split down the panel's trailing edge, chevron +
+ *     pill (`caps.rowActionsPill`), and a bare + flush with its BOTTOM (Ryan, 2026-12-23). On mobile split down the panel's trailing edge, chevron +
  *     zoom + ⋯ flush with its TOP edge and the "+" flush with its BOTTOM (the panel is many
  *     lines tall, so one centred run had nothing to hug); spread (`spread`: a regular-width
  *     iPad window, gate 4's G4-3) one run along the TOP edge instead, every slot a finger
@@ -222,8 +222,9 @@ function TrailingCluster(p: {
     );
   }
 
-  // The desktop's prompt: ONE pill along the panel's top edge, after the chevron (Ryan's
-  // 2026-12-19 mockup has one pill; a lone + left at the panel's foot would be a second).
+  // The desktop's prompt: the pill along the panel's top edge, after the chevron, and at the panel's
+  // foot a + of its own — the icon alone, no pill round it (Ryan, 2026-12-23): under a long prompt the
+  // pill is a screen away from where the next row goes.
   if (p.layout === "prompt" && pill) {
     return (
       <span className="trailing-cluster prompt-cluster">
@@ -234,6 +235,9 @@ function TrailingCluster(p: {
             {zoomBtn}
             {menuBtn}
           </span>
+        </span>
+        <span className="cluster-line">
+          <span className="row-actions foot">{addBtn}</span>
         </span>
       </span>
     );
