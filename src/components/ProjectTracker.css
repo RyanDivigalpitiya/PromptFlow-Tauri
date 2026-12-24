@@ -1275,16 +1275,26 @@
    the band that lay over the pane's foot would lie over the TopBar, taking its buttons' presses (at larger text
    sizes on the desktop, at the default one in a narrower iPad window) and the desktop's window-drag strip (8.1's
    review). There is no foot to reach: the band keeps only its part at and below the line — 8 / 14 em on the
-   desktop, 22 / 14 em on the iPad — the outline losing to it no more than to an open divider; the grip, centred in
-   the band, sits just under the line. */
+   desktop, 22 / 14 em on the iPad — the outline losing to it no more than to an open divider. The GRIP stays
+   centred on the line, as it is on an open pane's (Ryan, 2026-12-23): it is drawn up out of the band by what the band
+   lost above, and is no target itself, so its upper half never takes a press from the TopBar. */
 .app-body.tracker-collapsed .tracker-splithit {
   top: 0;
   height: calc(8em / 14);
 }
 
+.app-body.tracker-collapsed .tracker-splitgrip {
+  transform: translateY(calc(-3.5em / 14));
+  pointer-events: none;
+}
+
 :root[data-platform="mobile"] .app-body.tracker-collapsed .tracker-splithit {
   top: 0;
   height: calc(22em / 14);
+}
+
+:root[data-platform="mobile"] .app-body.tracker-collapsed .tracker-splitgrip {
+  transform: translateY(calc(-11em / 14));
 }
 
 /* The title row as one control under a finger (step 5.5, D19): its hit band is the caret's 44 / 14 em — an invisible

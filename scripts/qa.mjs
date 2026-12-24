@@ -24232,7 +24232,8 @@ const trackerPane = await (async () => {
       await settle(ipd);
       log.d14 = d14;
       const ok14 =
-        shutOk({ ...d14.shut, view: 0 }) && sameRgba(d14.look.line, HAIR) && d14.look.gripOp === "1" && d14.below.every(Boolean) &&
+        shutOk({ ...d14.shut, view: 0 }) && near(d14.look.grip.cy, d14.look.split.cy, 0.6) && // the grip on the line, as open (2026-12-23)
+        sameRgba(d14.look.line, HAIR) && d14.look.gripOp === "1" && d14.below.every(Boolean) &&
         near(d14.short.seen.h, 0) && d14.short.seen.collapsed && near(d14.open.h, 150, 0.51) && !d14.open.collapsed && d14.opened.view === 150 && near(d14.opened.h, 150) && !d14.opened.collapsed &&
         near(d14.up.seen.h, 0) && d14.up.seen.collapsed && shutOk(d14.after, 0) &&
         d14.sweep.length === 12 && d14.sweep.every((x) => x.collapsed && x.buttons > 0 && x.lost.length === 0 && x.band.every(Boolean) && near(x.line, x.topB));
@@ -35330,6 +35331,23 @@ const polish2 = await (async () => {
     T.clickDrag = await clickDrag39(60);
     await tg.waitForTimeout(700);
     T.shutAgain = await dbl39();
+    // The grip's centre against the line's, shut and open, at three text sizes; and its half over the TopBar is no target.
+    const grip39 = (page) =>
+      page.evaluate(() => {
+        const m = (s) => { const r = document.querySelector(s).getBoundingClientRect(); return r.top + r.height / 2; };
+        const g = document.querySelector(".tracker-splitgrip").getBoundingClientRect(), l = document.querySelector(".tracker-split").getBoundingClientRect();
+        return { shut: document.querySelector(".app-body").classList.contains("tracker-collapsed"), off: +(m(".tracker-splitgrip") - m(".tracker-split")).toFixed(2), over: !!document.elementFromPoint(g.left + g.width / 2, l.top - 1)?.closest(".tracker-splithit"), on: !!document.elementFromPoint(g.left + g.width / 2, l.top + 1)?.closest(".tracker-splithit") };
+      });
+    const heights39 = (page, h, size) => page.evaluate(async ({ h, size }) => { const s = (await window.__PF_APP_IMPORT("/src/state/windowState.ts")).useWindowState.getState(); s.setFont(size); const { setPaneHeight } = await window.__PF_APP_IMPORT("/src/lib/trackerView.ts"); s.updateTracker((v) => setPaneHeight(v, h)); }, { h, size });
+    T.grips = [];
+    for (const size of [14, 20, 40]) for (const h of [200, 0]) {
+      await heights39(tg, h, size);
+      await tg.waitForTimeout(120);
+      T.grips.push([size, await grip39(tg)]);
+    }
+    await heights39(tg, 0, 14);
+    await tg.waitForTimeout(120);
+    checks.push([`39 B1: the grip is centred on the line whether the pane is open or shut, at every text size (${T.grips.map(([z, g]) => `${z} ${g.shut ? "shut" : "open"} ${g.off}`).join(", ")} px off), and shut its half over the TopBar takes no press`, T.grips.length === 6 && T.grips.every(([, g], i) => g.shut === (i % 2 === 1) && Math.abs(g.off) <= 0.5 && Math.abs(g.off - T.grips[i - (i % 2)][1].off) <= 0.05 && g.on && g.over === !g.shut)]);
     T.clickDragOpen = await clickDrag39(180);
     T.dbls = await tg.evaluate(() => window.__DBL);
     checks.push(["39 B1: …and a click with a drag right after it is the drag, though WebKit ends it with a dblclick: the open pane is resized, the shut one opened", T.dbls === 3 && T.clickDrag.h === T.dragged.h + 60 && T.clickDrag.view === T.clickDrag.h && T.shutAgain.h === 0 && T.clickDragOpen.h > 150 && !T.clickDragOpen.shut]);
