@@ -74,9 +74,10 @@ import "./ProjectTracker.css";
  * changed and nothing else, and an outline change the tracker does not read none of it.
  *
  * The divider (step 3.4, `TrackerSplit`): a 1 px row that stays in the layout, and its handle, which
- * drags the pane's height 1:1 and commits it to the window's view on release (D12, persisted). On the
- * desktop the line and the grip are hidden at rest and fade in while the pointer is in the handle's
- * band or a drag is on; on the iPad both always show, the handle a finger-sized target.
+ * drags the pane's height 1:1 and commits it to the window's view on release (D12, persisted). Both always
+ * show: on the desktop the line fades out to either side of the grip, and to solid while the pointer is in the
+ * handle's band or a drag is on (Ryan, 2026-12-23); on the iPad the handle is a finger-sized target. A
+ * double-click on it shuts the pane.
  *
  * Clicks (D13). A collapsed chevron expands; an expanded one collapses, except a click on its title
  * text, which — like a click on a project's or a stage's name — edits the label (`pressLabel`, Phase
@@ -399,6 +400,10 @@ function contentHeight(el: HTMLElement): number {
  * edit in the pane (8.1's review): the handle's prevented mousedown kept that label's focus, and its keys
  * would have renamed a node nobody could see. Shut, the handle's band keeps only its part at and below the
  * line (ProjectTracker.css), so it never takes a TopBar button's press.
+ *
+ * A DOUBLE-CLICK shuts the pane too, at once (Ryan, 2026-12-23), the same stored 0 — one way only: on the shut
+ * pane's handle it does nothing, and a drag is what opens it. Its two presses never travelled, so each has
+ * put back what was drawn and stored nothing (`paneDragCommits`).
  */
 const TrackerSplit = memo(function TrackerSplit({ paneRef, font, present }: { paneRef: React.RefObject<HTMLElement | null>; font: string; present: boolean }) {
   const splitRef = useRef<HTMLDivElement>(null);
@@ -494,6 +499,13 @@ const TrackerSplit = memo(function TrackerSplit({ paneRef, font, present }: { pa
     e.preventDefault();
     if (!mark.current.take(e)) arm("mouse", e.clientX, e.clientY);
   }
+  function onDoubleClick() {
+    if (useWindowState.getState().tracker.paneHeight === 0) return;
+    // As the drag's `drawShut`: a label's edit ends with the pane it is in.
+    const active = document.activeElement;
+    if (active instanceof HTMLElement && paneRef.current?.contains(active)) active.blur();
+    editView((v) => setPaneHeight(v, 0));
+  }
 
   return (
     <div ref={splitRef} className="tracker-split" style={{ fontSize: font }} inert={present}>
@@ -507,6 +519,7 @@ const TrackerSplit = memo(function TrackerSplit({ paneRef, font, present }: { pa
         aria-label="Resize the Project Tracker pane"
         onPointerDown={onPointerDown}
         onMouseDown={onMouseDown}
+        onDoubleClick={onDoubleClick}
       >
         <span className="tracker-splitgrip" />
       </button>

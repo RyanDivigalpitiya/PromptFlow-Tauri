@@ -1,9 +1,11 @@
-import type { ReactNode } from "react";
+import type { ReactNode, SVGProps } from "react";
 import { IconArrowRightHeadSingle } from "../icons/IconArrowRightHeadSingle";
 import { IconCheckmark } from "../icons/IconCheckmark";
 import { IconCopy } from "../icons/IconCopy";
 import { IconTrash } from "../icons/IconTrash";
+import type { KIND_PICKER } from "../lib/menuModel";
 import type { NodeKind } from "../lib/types";
+import type { RowAction } from "./popover/RowActionsMenu";
 
 /** The glyphs of the bottom bars (the keyboard toolbar, Phase 12.1; the selection bar, 12.3), drawn on
  * one 14-unit grid with a 1.1 stroke and round caps, so the bars read as one family; Move and Complete
@@ -72,20 +74,38 @@ export function CompleteGlyph() {
 /** The Kind button's glyph: the focused row's own kind, in the outline glyphs' shapes — a bullet's
  * dot, a checkbox's ring, a prompt's bar, a divider's rule. */
 export function KindGlyph({ kind }: { kind: NodeKind | undefined }) {
-  return (
-    <Grid>
-      {kind === "checkbox" ? (
-        <circle cx="7" cy="7" r="4.4" strokeWidth="1.3" />
-      ) : kind === "promptDraft" ? (
-        <path d="M7 2.4 V11.6" strokeWidth="1.8" />
-      ) : kind === "line" ? (
-        <path d="M2.6 7 H11.4" strokeWidth="1.6" />
-      ) : (
-        <circle cx="7" cy="7" r="2.3" fill="currentColor" stroke="none" />
-      )}
-    </Grid>
-  );
+  return <Grid>{kindShape(kind)}</Grid>;
 }
+
+const kindShape = (kind: NodeKind | undefined): ReactNode =>
+  kind === "checkbox" ? (
+    <circle cx="7" cy="7" r="4.4" strokeWidth="1.3" />
+  ) : kind === "promptDraft" ? (
+    <path d="M7 2.4 V11.6" strokeWidth="1.8" />
+  ) : kind === "line" ? (
+    <path d="M2.6 7 H11.4" strokeWidth="1.6" />
+  ) : (
+    <circle cx="7" cy="7" r="2.3" fill="currentColor" stroke="none" />
+  );
+
+/** A kind's glyph as a menu entry's icon (`RowAction.Icon`: the menu sizes and hides it), the very shape
+ * the Kind button wears. */
+const kindIcon = (kind: NodeKind) =>
+  function KindIcon(props: SVGProps<SVGSVGElement>) {
+    return (
+      <svg viewBox="0 0 14 14" fill="none" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" {...props}>
+        {kindShape(kind)}
+      </svg>
+    );
+  };
+
+/** The Kind picker's icons (Ryan, 2026-12-23), by its entries' actions (`KIND_PICKER`). */
+export const KIND_ICONS: Readonly<Record<(typeof KIND_PICKER)[number]["action"], RowAction["Icon"]>> = {
+  "kind-bulletPoint": kindIcon("bulletPoint"),
+  "kind-checkbox": kindIcon("checkbox"),
+  "kind-promptDraft": kindIcon("promptDraft"),
+  "kind-line": kindIcon("line"),
+};
 
 /** Bold / Italic / Underline: the letters B, I, U in the system font, each styled as what it does.
  * The letter is trimmed to its cap band (the SPARC Design System's `.text-trim`), so its INK

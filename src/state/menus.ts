@@ -1,5 +1,6 @@
 import { create } from "zustand";
 import { MODIFIER_KEYS, type MenuAnchor, type RowAction } from "../components/popover/RowActionsMenu";
+import { KIND_ICONS } from "../components/stripGlyphs";
 import { api } from "../lib/api";
 import { menuScale } from "../lib/chromeFit";
 import { OutlineLayout } from "../lib/layout";
@@ -155,6 +156,7 @@ async function openInApp(
   run: (action: string) => void,
   nodeId: string | undefined,
   via: OpenVia,
+  icons?: Readonly<Record<string, RowAction["Icon"]>>,
 ): Promise<void> {
   // 1. The same trigger while its menu is open — or still on its way — closes it.
   const cur = useMenus.getState().open;
@@ -200,7 +202,7 @@ async function openInApp(
   if (pending !== id) return;
   cancelPending();
   // 7. Open — or fill the panel already showing "Loading…", in place (same id).
-  useMenus.setState({ open: { id, anchor, align, actions: toActions(list, run), trigger, scale: fit, nodeId, focusFirst: via.keyboard } });
+  useMenus.setState({ open: { id, anchor, align, actions: toActions(list, run, icons), trigger, scale: fit, nodeId, focusFirst: via.keyboard } });
 }
 
 /** The ⋯ menu for `nodeId`, from its button (dropping from the button's bottom-left, as
@@ -246,7 +248,7 @@ export function closeMenusFor(ids: Set<string>): void {
 
 /** The keyboard toolbar's Kind picker (Phase 12.1, design-p12 §4.3), from its Kind button: the
  * Row Actions Menu with Bullet, Checkbox, Prompt and Divider (`KIND_PICKER`, a page-built list —
- * this menu has no NSMenu twin), pinned to the button's right edge at the row menu's scale, and
+ * this menu has no NSMenu twin), each behind its kind's own glyph (`KIND_ICONS`; Ryan, 2026-12-23), pinned to the button's right edge at the row menu's scale, and
  * flipping up near the foot of the page as every in-app menu does. `nodeId` is passed, so the menu
  * closes when the row is deleted (M5). A choice dispatches its ⌘1–⌘4 (`TOOLBAR_KEYS`,
  * `via: "toolbar"`) at the editor that was focused when it opened — the items prevent their
@@ -259,7 +261,7 @@ export function openKindMenu(trigger: Element, nodeId: string, via: OpenVia = {}
     if (!k) return;
     dispatchKey(TOOLBAR_KEYS[k.key], "toolbar", editor?.isConnected ? editor : document.activeElement);
   };
-  return openInApp(trigger, rectOf(trigger), "right", rowMenuScale(), () => Promise.resolve(kindPickerEntries()), run, nodeId, via);
+  return openInApp(trigger, rectOf(trigger), "right", rowMenuScale(), () => Promise.resolve(kindPickerEntries()), run, nodeId, via, KIND_ICONS);
 }
 
 /** The TopBar Templates menu, from its button — pinned to the button's right edge in-app

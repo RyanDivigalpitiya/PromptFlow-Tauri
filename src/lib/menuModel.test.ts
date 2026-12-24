@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
+import { KIND_ICONS } from "../components/stripGlyphs";
 import { DIVIDER_TRACKER_ACTIONS, KIND_PICKER, kindPickerEntries, pointAnchor, TAIL_INSET, toActions, TRACKER_MENU_ROLES, trackerMenuRole } from "./menuModel";
 import type { MenuEntry } from "./types";
 
@@ -238,5 +239,10 @@ describe("the keyboard toolbar's Kind picker (Phase 12.1, a page-built model)", 
     expect(rows.map((r) => r.tone)).toEqual(["default", "default", "default", "default"]);
     rows[3].onClick();
     expect(run).toEqual(["kind-line"]);
+  });
+  it("every entry has its kind's glyph (Ryan, 2026-12-23), and a menu given none has none", () => {
+    expect(Object.keys(KIND_ICONS).sort()).toEqual(KIND_PICKER.map((k) => k.action).sort());
+    expect(toActions(kindPickerEntries(), () => {}, KIND_ICONS).map((r) => r.Icon)).toEqual(KIND_PICKER.map((k) => KIND_ICONS[k.action]));
+    expect(toActions(kindPickerEntries(), () => {}).some((r) => "Icon" in r)).toBe(false);
   });
 });

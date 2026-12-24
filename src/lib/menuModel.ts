@@ -14,8 +14,9 @@ import type { MenuEntry, TrackerRole } from "./types";
  * activation on iOS. A group contributes its items as a RUN set off by dividers, its
  * caption dropped (decision Q2: a submenu on the Mac, a divider-led run in-app). A
  * separator becomes the next row's `separatorBefore`; consecutive ones collapse into one,
- * and none leads or trails the menu. */
-export function toActions(entries: MenuEntry[], run: (action: string) => void): RowAction[] {
+ * and none leads or trails the menu. `icons`, by action, gives every entry its leading glyph (the Kind
+ * picker's; a menu has all of them or none, `RowAction.Icon`). */
+export function toActions(entries: MenuEntry[], run: (action: string) => void, icons?: Readonly<Record<string, RowAction["Icon"]>>): RowAction[] {
   const out: RowAction[] = [];
   let divider = false;
   const walk = (list: MenuEntry[]) => {
@@ -34,6 +35,7 @@ export function toActions(entries: MenuEntry[], run: (action: string) => void): 
           tone: e.tone === "warning" ? "warning" : "default",
           separatorBefore: divider && out.length > 0,
           onClick: () => run(action),
+          ...(icons ? { Icon: icons[action] } : null),
         });
         divider = false;
       }

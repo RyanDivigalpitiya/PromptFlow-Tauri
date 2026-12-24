@@ -14453,6 +14453,14 @@ const kbd = await (async () => {
     await tapKb(pk4, "kind");
     await pk4.waitForTimeout(150);
     k4.menu = await pk4.evaluate(() => [...document.querySelectorAll('[data-row-actions-menu] [role="menuitem"]')].map((i) => i.textContent.trim()));
+    // Each entry behind its kind's glyph (Ryan, 2026-12-23), one 1em box each, inked in the label's colour.
+    k4.icons = await pk4.evaluate(() =>
+      [...document.querySelectorAll('[data-row-actions-menu] [role="menuitem"]')].map((i) => {
+        const g = i.firstElementChild, r = g.getBoundingClientRect(), l = i.querySelector(".ram-label").getBoundingClientRect(), shape = g.firstElementChild;
+        return { tag: g.tagName, hidden: g.getAttribute("aria-hidden"), box: [+r.width.toFixed(1), +r.height.toFixed(1)], x: +r.left.toFixed(1), before: r.right <= l.left, ink: shape.tagName + (shape.getAttribute("d") ?? shape.getAttribute("r")), colour: getComputedStyle(g).color === getComputedStyle(i).color };
+      }),
+    );
+    await pk4.screenshot({ path: `${OUT}/kind-picker.png` });
     const cb = await pk4.locator('[data-row-actions-menu] [role="menuitem"]', { hasText: "Checkbox" }).boundingBox({ timeout: 2000 }).catch(() => null);
     if (cb) await pk4.touchscreen.tap(cb.x + cb.width / 2, cb.y + cb.height / 2);
     await pk4.waitForTimeout(200);
@@ -14512,6 +14520,7 @@ const kbd = await (async () => {
   checks.push(["22c K4: Complete → toggle_completed for the row (⌘Enter: the next sibling spawned, as on the Mac)", k4.complete.some((c) => c.cmd === "toggle_completed" && c.args.node === id20)]);
   const kindRow = k4.rows.kind;
   checks.push(["22c K4: Kind → the in-app picker with Bullet, Checkbox, Prompt, Divider; Checkbox → set_kind checkbox for the row being edited, the picker closed and the row still being edited", !!kindRow && same(k4.menu, ["Bullet", "Checkbox", "Prompt", "Divider"]) && one(k4.checkbox, "set_kind", { node: kindRow, kind: "checkbox" }) && !k4.menuAfter && k4.afterCheckbox.editor && k4.afterCheckbox.row === kindRow]);
+  checks.push(["22c K4: …each entry behind its kind's own glyph — a dot, a ring, a bar, a rule — in one column, all one size, in the label's colour, hidden from assistive tech", k4.icons.length === 4 && same(k4.icons.map((i) => i.ink), ["circle2.3", "circle4.4", "pathM7 2.4 V11.6", "pathM2.6 7 H11.4"]) && k4.icons.every((i) => i.tag === "svg" && i.hidden === "true" && i.before && i.colour && i.x === k4.icons[0].x && same(i.box, k4.icons[0].box) && i.box[0] === i.box[1] && i.box[0] > 8)]);
   checks.push(["22c K4: Kind → Divider → set_kind line, then the row below holds the caret, at its start, and the bar is still up", !!kindRow && !!k4.below && one(k4.divider, "set_kind", { node: kindRow, kind: "line" }) && k4.afterDivider.focus.editor && k4.afterDivider.focus.row === k4.below && k4.afterDivider.focus.focusId === k4.below && k4.afterDivider.sel?.start === 0 && k4.afterDivider.bar === true]);
   const styled = (calls, field) => calls.length === 1 && calls[0].cmd === "set_text" && same(calls[0].args[field], [0, 5]) && calls[0].args.node === k4.rows.bold;
   checks.push(["22c K4: Bold / Italic / Underline with [0, 5] selected → a set_text whose bold / italic / underline ranges are [0, 5]", styled(k4.bold, "boldRanges") && styled(k4.italic, "italicRanges") && styled(k4.underline, "underlineRanges")]);
@@ -22365,9 +22374,9 @@ const trackerPane = await (async () => {
     log.l7 = { regular: { cls: l7.regular.cls, pane: l7.regular.pane, split: l7.regular.split, splitBg: l7.regular.splitBg, font: l7.regular.font }, compact: { cls: l7.compact.cls, panes: l7.compact.panes }, back: { cls: l7.back.cls, panes: l7.back.panes }, kept: [l7.compactKept, l7.backKept], cover: l7.cover, phone: l7.phone, phoneWide: l7.phoneWide };
     checks.push([`29 L7 (3.1, D9, D20): on the iPad page at 1032 px the pane is drawn in the main column beside the sidebar (${l7.regular.pane?.h} px of a ${l7.regular.body.h} px body, font ${l7.regular.font}, its divider drawn at rest in ${l7.regular.splitBg}), and at the iPad artboard's 1366 × 1024 it is the artboard's ${l7.artboard.pane?.h} px of a ${l7.artboard.body.h} px body, the outline ${l7.artboard.outline.h}; at 699 px (compact: the top strip) there is none (${l7.compact.panes}, .app-body${l7.compact.cls.replace(/^app-body/, "")}); back at 1032 it is drawn again (${l7.back.panes}) and the outline was never remounted (${JSON.stringify([l7.compactKept, l7.backKept])}), its rows covering its box (${l7.cover.covered}); the iPhone draws none at 420 px (${l7.phone.panes}, ${l7.phone.cls}) or at the open Duo's 867 px (${l7.phoneWide.panes}, ${l7.phoneWide.cls})`, l7.regular.panes === 1 && stacked(l7.regular) && / sidebar/.test(l7.regular.cls) && near(l7.regular.pane.h, 338) && l7.artboard.panes === 1 && stacked(l7.artboard) && near(l7.artboard.body.h, 980) && near(l7.artboard.pane.h, 338) && near(l7.artboard.outline.h, 980 - 339, 1) && l7.regular.font === "14px" && l7.regular.splitBg === "rgba(255, 255, 255, 0.08)" && l7.compact.panes === 0 && !/with-tracker|sidebar/.test(l7.compact.cls) && l7.back.panes === 1 && stacked(l7.back) && l7.compactKept === "outline" && l7.backKept === "outline" && l7.cover.covered && l7.phone.panes === 0 && !/with-tracker/.test(l7.phone.cls) && l7.phoneWide.panes === 0 && !/with-tracker/.test(l7.phoneWide.cls)]);
 
-    // L8: the desktop's divider is drawn transparent at rest (the mockup's "hidden at rest", D-decided
+    // L8: the desktop's divider row has no fill of its own (its line is two pseudo-elements since 2026-12-23, D2; until then "hidden at rest", D-decided
     // 2026-11-30; step 3.4 fades it in), its 1 px row kept so nothing moves when it shows.
-    checks.push([`29 L8 (3.1): the desktop's divider is a 1 px row (${l1.split?.h}) drawn transparent at rest (${l1.splitBg})`, near(l1.split?.h, 1) && l1.splitBg === "rgba(0, 0, 0, 0)"]);
+    checks.push([`29 L8 (3.1): the desktop's divider is a 1 px row (${l1.split?.h}) with no fill of its own (D2 has its line; ${l1.splitBg})`, near(l1.split?.h, 1) && l1.splitBg === "rgba(0, 0, 0, 0)"]);
     // L9 (the Phase 3 review): the desktop's top dock with a TALL strip — the pane yields to the strip and the
     // outline keeps its floor (215 px below the 1 px divider) inside the window, at every strip: 12 pins (the
     // strip at its cap) at 900 and at 700 px tall (where the strip's cap, with the pane drawn, also leaves the
@@ -23350,7 +23359,8 @@ const trackerPane = await (async () => {
     // (hovered), tracker-divider-drag.png (mid-drag) and tracker-divider-ipad.png in qa's output folder,
     // copied to docs/project-tracker/divider-*.png.
     const ACCENT = [59, 130, 246, 1]; // styles.css --accent
-    const HAIR = [255, 255, 255, 0.08]; // pt.css --hair
+    const HAIR = [255, 255, 255, 0.08]; // pt.css --hair: the iPad's line
+    const LINE = [255, 255, 255, 0.2]; // the desktop's, solid (Ryan, 2026-12-23)
     const GRIP = [255, 255, 255, 0.36]; // pt.css .pf-splitgrip
     const CLEAR = [0, 0, 0, 0];
     /** The divider's boxes, computed styles and state. */
@@ -23368,6 +23378,13 @@ const trackerPane = await (async () => {
         const ss = getComputedStyle(split);
         const hs = getComputedStyle(hit);
         const gs = getComputedStyle(grip);
+        // The desktop's line is two that crossfade: ::before fades out to the sides, ::after is solid. The iPad's is the row's own fill.
+        const [fs, sol] = [getComputedStyle(split, "::before"), getComputedStyle(split, "::after")];
+        const two = sol.content !== "none";
+        const solid = () => {
+          const [r, g, b, a = 1] = sol.backgroundColor.match(/[\d.]+/g).map(Number);
+          return `rgba(${r}, ${g}, ${b}, ${a * Number(sol.opacity)})`;
+        };
         return {
           split: box(split),
           hit: box(hit),
@@ -23375,12 +23392,12 @@ const trackerPane = await (async () => {
           pane: box(document.querySelector(".tracker-pane")),
           outline: box(document.querySelector(".outline-scroll")),
           font: ss.fontSize,
-          line: ss.backgroundColor,
-          lineT: [ss.transitionProperty, ss.transitionDuration, ss.transitionTimingFunction],
+          line: two ? solid() : ss.backgroundColor,
+          lineT: [sol.transitionProperty, sol.transitionDuration, sol.transitionTimingFunction],
+          fade: two ? { op: fs.opacity, bg: fs.backgroundImage, t: [fs.transitionProperty, fs.transitionDuration, fs.transitionTimingFunction] } : null,
           gripOp: gs.opacity,
           gripBg: gs.backgroundColor,
           gripRad: gs.borderRadius,
-          gripT: [gs.transitionProperty, gs.transitionDuration, gs.transitionTimingFunction],
           hitPad: [hs.paddingTop, hs.paddingRight, hs.paddingBottom, hs.paddingLeft],
           hitCursor: hs.cursor,
           hitTouch: hs.touchAction,
@@ -23399,12 +23416,11 @@ const trackerPane = await (async () => {
     /** Whether each point hit-tests the handle (whatever is drawn on top there). */
     const hitsAt = (pg, pts) => pg.evaluate((pts) => pts.map(([x, y]) => !!document.elementFromPoint(x, y)?.closest(".tracker-splithit")), pts);
     const paneHOf = (pg) => pg.evaluate(() => Math.round(document.querySelector(".tracker-pane").getBoundingClientRect().height * 100) / 100);
-    /** The CSS transitions running on the line and the grip right now (property and duration). */
+    /** The CSS transitions running on the two lines and the grip right now (whose, property and duration). */
     const runningOf = (pg) =>
-      pg.evaluate(() => {
-        const pick = (el) => el.getAnimations().map((a) => [a.transitionProperty ?? a.constructor.name, a.effect?.getTiming().duration ?? null]);
-        return { line: pick(document.querySelector(".tracker-split")), grip: pick(document.querySelector(".tracker-splitgrip")) };
-      });
+      pg.evaluate(() =>
+        document.querySelector(".tracker-split").getAnimations({ subtree: true }).map((a) => [a.effect.pseudoElement ?? a.effect.target.className, a.transitionProperty ?? a.constructor.name, a.effect.getTiming().duration]).sort(),
+      );
     const callsNow = (pg) => pg.evaluate(() => window.__PF_QA_CALLS.length);
     const callsFrom = (pg, n) => pg.evaluate((n) => window.__PF_QA_CALLS.slice(n).map((x) => x.cmd), n);
     const rowSizeOf = (pg, h) => pg.evaluate(async (h) => (await window.__PF_APP_IMPORT("/src/lib/trackerPane.ts")).trackerRowSize(h), h);
@@ -23490,9 +23506,9 @@ const trackerPane = await (async () => {
       s.hits.every(Boolean) && !s.misses.some(Boolean);
     checks.push([`29 D1 (3.4, D17): the divider's handle at text 14 / 28 (base ${d1[14].font} / ${d1[28].font}) is a band across the whole ${d1[14].split.w} px divider, ${d1[14].hit.h} / ${d1[28].hit.h} px tall from ${Math.round((d1[14].split.y - d1[14].hit.y) * 100) / 100} / ${Math.round((d1[28].split.y - d1[28].hit.y) * 100) / 100} px above the 1 px line (pt.css 15 and 7), holding a ${d1[14].grip.w} × ${d1[14].grip.h} / ${d1[28].grip.w} × ${d1[28].grip.h} px grip (radius ${d1[14].gripRad} / ${d1[28].gripRad}, ${d1[14].gripBg}) centred in it; a ${d1[14].hitTag} with padding ${d1[14].hitPad.join(" ")} on all four sides, tabIndex ${d1[14].hitTab}, "${d1[14].hitLabel}", cursor ${d1[14].hitCursor}, touch-action ${d1[14].hitTouch}; it hit-tests over the pane's foot and the outline's head and along its whole width (${JSON.stringify([d1[14].hits, d1[28].hits])}), and not just past its edges (${JSON.stringify([d1[14].misses, d1[28].misses])})`, d1ok(d1[14], 14) && d1ok(d1[28], 22.4)]);
 
-    // D2: the desktop's divider is hidden at rest — the line transparent, the grip at opacity 0 — and both
-    // fade in over 180 ms while the pointer is in the band, and out the same way when it leaves; a pointer just
-    // above the band (in the pane) shows nothing.
+    // D2 (Ryan, 2026-12-23; it was hidden at rest until then): the desktop's divider always shows — the grip, and a
+    // line that fades out to its two ends — and while the pointer is in the band the line crossfades to a solid one
+    // over 180 ms, and back the same way when it leaves; a pointer just above the band (in the pane) changes nothing.
     const d2 = { rest: await splitOf(sp) };
     {
       const s = d2.rest;
@@ -23512,8 +23528,10 @@ const trackerPane = await (async () => {
       await parkLow(sp);
     }
     log.d2 = d2;
-    const ranFade = (r) => r.line.some(([p, d]) => p === "background-color" && d === 180) && r.grip.some(([p, d]) => p === "opacity" && d === 180);
-    checks.push([`29 D2 (3.4): on the desktop the divider is hidden at rest (the line ${d2.rest.line}, the grip at opacity ${d2.rest.gripOp}; transitions ${d2.rest.lineT.join(" ")} and ${d2.rest.gripT.join(" ")}); a pointer 3 px above the band shows nothing (${d2.above.line}, ${d2.above.gripOp}); in the band both fade in over 180 ms (${JSON.stringify(d2.inRun)}) to the hairline ${d2.hover.line} and the grip at ${d2.hover.gripOp} (hovered: ${d2.hover.hovered}), and fade out the same way when it leaves (${JSON.stringify(d2.outRun)}), back to ${d2.after.line} / ${d2.after.gripOp}`, sameRgba(d2.rest.line, CLEAR) && d2.rest.gripOp === "0" && same(d2.rest.lineT, ["background-color", "0.18s", "ease"]) && same(d2.rest.gripT, ["opacity", "0.18s", "ease"]) && sameRgba(d2.above.line, CLEAR) && d2.above.gripOp === "0" && ranFade(d2.inRun) && sameRgba(d2.hover.line, HAIR) && d2.hover.gripOp === "1" && d2.hover.hovered && ranFade(d2.outRun) && sameRgba(d2.after.line, CLEAR) && d2.after.gripOp === "0"]);
+    const ranFade = (r) => same(r, [["::after", "opacity", 180], ["::before", "opacity", 180]]);
+    const FADES = /^linear-gradient\((to right, )?(90deg, )?rgba\(0, 0, 0, 0\)( 0%)?, rgba\(255, 255, 255, 0\.2\)( 50%)?, rgba\(0, 0, 0, 0\)( 100%)?\)$/;
+    const d2faded = (g) => g.fade?.op === "1" && FADES.test(g.fade.bg.replaceAll("transparent", "rgba(0, 0, 0, 0)")) && rgbaOf(g.line)?.[3] === 0 && g.gripOp === "1" && sameRgba(g.gripBg, GRIP);
+    checks.push([`29 D2 (2026-12-23): on the desktop the divider shows at rest — the grip ${d2.rest.gripBg} at ${d2.rest.gripOp}, its line fading out to both sides (${d2.rest.fade?.bg} at ${d2.rest.fade?.op}; the solid one ${d2.rest.line}) — a pointer 3 px above the band changes nothing (${d2.above.fade?.op}, ${d2.above.line}); in the band the two crossfade over 180 ms (${JSON.stringify(d2.inRun)}) to the solid ${d2.hover.line} (hovered: ${d2.hover.hovered}), and back the same way when it leaves (${JSON.stringify(d2.outRun)}): ${d2.after.fade?.op} / ${d2.after.line}`, d2faded(d2.rest) && same(d2.rest.lineT, ["opacity", "0.18s", "ease"]) && same(d2.rest.fade.t, ["opacity", "0.18s", "ease"]) && d2faded(d2.above) && ranFade(d2.inRun) && sameRgba(d2.hover.line, LINE) && d2.hover.fade.op === "0" && d2.hover.gripOp === "1" && d2.hover.hovered && ranFade(d2.outRun) && d2faded(d2.after)]);
 
     // D3: a mouse's drag — the pane's height follows the pointer 1:1 from the height drawn at the press; while
     // it runs `.app-body.tracker-resizing` shows the line and the grip, the grip in the accent, even with the
@@ -23556,8 +23574,8 @@ const trackerPane = await (async () => {
     }
     log.d3 = d3;
     const d3ok =
-      near(d3.start, 338) && d3.steps.every((s) => near(s.h, d3.start + s.dy, 0.51)) && d3.during.resizing && sameRgba(d3.during.gripBg, ACCENT) && d3.during.gripOp === "1" && sameRgba(d3.during.line, HAIR) && d3.during.rowCursor === "row-resize" &&
-      near(d3.far.h, 640) && !d3.far.hovered && d3.far.resizing && d3.far.gripOp === "1" && sameRgba(d3.far.line, HAIR) && near(d3.back, d3.start + 100, 0.51) &&
+      near(d3.start, 338) && d3.steps.every((s) => near(s.h, d3.start + s.dy, 0.51)) && d3.during.resizing && sameRgba(d3.during.gripBg, ACCENT) && d3.during.gripOp === "1" && sameRgba(d3.during.line, LINE) && d3.during.rowCursor === "row-resize" &&
+      near(d3.far.h, 640) && !d3.far.hovered && d3.far.resizing && d3.far.gripOp === "1" && sameRgba(d3.far.line, LINE) && near(d3.back, d3.start + 100, 0.51) &&
       !d3.after.resizing && d3.after.view === d3.start + 100 && near(d3.after.h, d3.start + 100) && d3.after.row === d3.wantRow && sameRgba(d3.after.gripBg, GRIP) && d3.after.rowCursor !== "row-resize" &&
       d3.stored.own?.paneHeight === d3.start + 100 && d3.stored.seed?.paneHeight === d3.start + 100 &&
       d3.caret0.row === "lr2" && d3.caret1.row === "lr2" && d3.caret1.same && d3.caret1.caret === d3.caret0.caret && d3.calls.length === 0;
@@ -23827,7 +23845,7 @@ const trackerPane = await (async () => {
     const shutOk = (x, view = 0) => x.collapsed && x.row === "0px" && near(x.pane.h, 0) && x.pane.vis === "hidden" && x.pane.inert === true && x.pane.padT === "0px" && x.pane.padB === "0px" && near(x.split.y, x.body.y) && near(x.split.y, x.topB) && near(x.split.h, 1) && near(x.outline.y, x.split.y + 1) && near(x.outline.h, x.body.h - 1, 1) && x.paneHits === 0 && x.lost.length === 0 && x.buttons > 0 && (view === undefined || x.view === view);
     d13.ok = {
       a: shutOk({ ...d13.shut, view: d13.view }) && d13.drawsNothing && d13.stored.own?.paneHeight === 0 && d13.stored.seed?.paneHeight === 0,
-      b: d13.below.every(Boolean) && d13.hover.gripOp === "1" && sameRgba(d13.hover.line, HAIR) && d13.sweep.length === 14 && d13.sweep.every((x) => x.buttons > 0 && x.lost.length === 0 && x.strip === 0 && x.band.every(Boolean) && near(x.line, x.topB)),
+      b: d13.below.every(Boolean) && d13.hover.gripOp === "1" && sameRgba(d13.hover.line, LINE) && d13.sweep.length === 14 && d13.sweep.every((x) => x.buttons > 0 && x.lost.length === 0 && x.strip === 0 && x.band.every(Boolean) && near(x.line, x.topB)),
       c: near(d13.down30.h, 0) && d13.down30.collapsed && near(d13.down63.h, 0) && d13.down63.collapsed && near(d13.down100.h, 100, 0.51) && !d13.down100.collapsed && d13.opened.view === 100 && near(d13.opened.h, 100) && !d13.opened.collapsed && d13.opened.row === d13.opened.want,
       d: near(d13.upCancel.seen.h, 0) && d13.upCancel.seen.collapsed && d13.upCancel.seen.row === "0px" && near(d13.afterUpCancel.h, 100) && d13.afterUpCancel.view === 100 && !d13.afterUpCancel.collapsed && d13.afterUpCancel.row === d13.opened.want && !d13.afterUpCancel.cls.includes("tracker-resizing") &&
         near(d13.upRelease.seen.h, 0) && d13.upRelease.seen.collapsed && shutOk(d13.afterUpRelease, 0),
@@ -23838,7 +23856,7 @@ const trackerPane = await (async () => {
         d13.label.mid.collapsed && d13.label.mid.inert && !d13.label.mid.inPane && d13.label.mid.editing === 0 &&
         d13.label.after.view === 0 && d13.label.after.collapsed && d13.label.after.inert && !d13.label.after.inPane && d13.label.after.editing === 0 && d13.label.typed.length === 0 && d13.label.end.editing === 0 && !d13.label.end.inPane,
     };
-    checks.push([`29 D13 (8.1, Ryan: the divider drags the pane shut): (a) dragged up to y 50 the pane is shut — .app-body${d13.shut.cls.replace(/^app-body/, "")}, its row "${d13.shut.row}", the pane ${d13.shut.pane.h} px, ${d13.shut.pane.vis}, block padding ${d13.shut.pane.padT} / ${d13.shut.pane.padB}; it draws nothing over the divider or the outline (the column's head the same pixels with the pane out of the page: ${d13.drawsNothing}; ${d13.shut.paneHits} of ${d13.shut.points} points round the divider hit it); the divider at y ${d13.shut.split.y}, the TopBar's edge ${d13.shut.topB}, the outline ${d13.shut.outline.h} of a ${d13.shut.body.h} px body; stored ${d13.stored.own?.paneHeight} / seed ${d13.stored.seed?.paneHeight} — ${d13.ok.a}; (b) the band hit-tests below the TopBar (${JSON.stringify(d13.below)}), the ${d13.shut.buttons} TopBar buttons keep their presses (lost: ${JSON.stringify(d13.shut.lost)}), hovered the grip fades in (${d13.hover.gripOp}, the line ${d13.hover.line}); at text sizes 14–40 with the Focus Pane shown and hidden (8.1's review) no TopBar button row and none of its strip hit the band, which is reachable at the line and 6 px under it (${d13.sweep.map((x) => `${x.size}${x.open ? "" : "·hidden"}: ${x.lost.length ? `LOST ${JSON.stringify(x.lost)}` : `${x.rows} rows kept`}${x.strip ? `, strip ${x.strip}` : ""}${x.band.every(Boolean) ? "" : `, band ${JSON.stringify(x.band)}`}`).join("; ")}) — ${d13.ok.b}; (c) a drag down from shut: +30 ${d13.down30.h} (shut ${d13.down30.collapsed}), +63 ${d13.down63.h}, +100 ${d13.down100.h} (shut ${d13.down100.collapsed}), released: view ${d13.opened.view}, drawn ${d13.opened.h} — ${d13.ok.c}; (d) up past the floor shut mid-drag (${JSON.stringify(d13.upCancel.seen)}), a pointercancel puts back ${d13.afterUpCancel.h} (view ${d13.afterUpCancel.view}, shut ${d13.afterUpCancel.collapsed}); released there it commits ${d13.afterUpRelease.view} — ${d13.ok.d}; (e) a pointercancel mid-drag from shut (opened to ${d13.downCancel.seen.h}, shut ${d13.downCancel.seen.collapsed}) puts the class back (${d13.afterDownCancel.collapsed}, "${d13.afterDownCancel.row}", view ${d13.afterDownCancel.view}) — ${d13.ok.e}; (f) relaunched with the stored view it is shut (${d13.relaunched.view}, ${d13.relaunched.pane.h} px, shut ${d13.relaunched.collapsed}), and the default draws ${d13.fresh.pane.h} (view ${d13.fresh.view}) — ${d13.ok.f}; (g) Presentation Mode while shut shows the tracker (.app-body${d13.presenting.cls.replace(/^app-body/, "")}: the pane ${JSON.stringify(d13.presenting.pane)} over the body ${JSON.stringify(d13.presenting.body)}, ${d13.presenting.vis}, projects ${JSON.stringify(d13.presenting.names)}), and leaving it is shut again (${d13.left.collapsed}, ${d13.left.pane.h} px), inert shut (${d13.relaunched.pane.inert}) and not open (${d13.fresh.pane.inert}) or presenting (${d13.presenting.inert}) — ${d13.ok.g}; (h, 8.1's review) a label edited (${JSON.stringify(d13.label.before)}, "Q" sent ${JSON.stringify(d13.label.control)}), the divider dragged shut by the mouse: mid-drag ${JSON.stringify(d13.label.mid)}, released ${JSON.stringify(d13.label.after)}; "ZZ" typed then sent ${JSON.stringify(d13.label.typed)} — ${d13.ok.h}`, Object.values(d13.ok).every(Boolean)]);
+    checks.push([`29 D13 (8.1, Ryan: the divider drags the pane shut): (a) dragged up to y 50 the pane is shut — .app-body${d13.shut.cls.replace(/^app-body/, "")}, its row "${d13.shut.row}", the pane ${d13.shut.pane.h} px, ${d13.shut.pane.vis}, block padding ${d13.shut.pane.padT} / ${d13.shut.pane.padB}; it draws nothing over the divider or the outline (the column's head the same pixels with the pane out of the page: ${d13.drawsNothing}; ${d13.shut.paneHits} of ${d13.shut.points} points round the divider hit it); the divider at y ${d13.shut.split.y}, the TopBar's edge ${d13.shut.topB}, the outline ${d13.shut.outline.h} of a ${d13.shut.body.h} px body; stored ${d13.stored.own?.paneHeight} / seed ${d13.stored.seed?.paneHeight} — ${d13.ok.a}; (b) the band hit-tests below the TopBar (${JSON.stringify(d13.below)}), the ${d13.shut.buttons} TopBar buttons keep their presses (lost: ${JSON.stringify(d13.shut.lost)}), hovered the line is solid (the grip ${d13.hover.gripOp}, the line ${d13.hover.line}); at text sizes 14–40 with the Focus Pane shown and hidden (8.1's review) no TopBar button row and none of its strip hit the band, which is reachable at the line and 6 px under it (${d13.sweep.map((x) => `${x.size}${x.open ? "" : "·hidden"}: ${x.lost.length ? `LOST ${JSON.stringify(x.lost)}` : `${x.rows} rows kept`}${x.strip ? `, strip ${x.strip}` : ""}${x.band.every(Boolean) ? "" : `, band ${JSON.stringify(x.band)}`}`).join("; ")}) — ${d13.ok.b}; (c) a drag down from shut: +30 ${d13.down30.h} (shut ${d13.down30.collapsed}), +63 ${d13.down63.h}, +100 ${d13.down100.h} (shut ${d13.down100.collapsed}), released: view ${d13.opened.view}, drawn ${d13.opened.h} — ${d13.ok.c}; (d) up past the floor shut mid-drag (${JSON.stringify(d13.upCancel.seen)}), a pointercancel puts back ${d13.afterUpCancel.h} (view ${d13.afterUpCancel.view}, shut ${d13.afterUpCancel.collapsed}); released there it commits ${d13.afterUpRelease.view} — ${d13.ok.d}; (e) a pointercancel mid-drag from shut (opened to ${d13.downCancel.seen.h}, shut ${d13.downCancel.seen.collapsed}) puts the class back (${d13.afterDownCancel.collapsed}, "${d13.afterDownCancel.row}", view ${d13.afterDownCancel.view}) — ${d13.ok.e}; (f) relaunched with the stored view it is shut (${d13.relaunched.view}, ${d13.relaunched.pane.h} px, shut ${d13.relaunched.collapsed}), and the default draws ${d13.fresh.pane.h} (view ${d13.fresh.view}) — ${d13.ok.f}; (g) Presentation Mode while shut shows the tracker (.app-body${d13.presenting.cls.replace(/^app-body/, "")}: the pane ${JSON.stringify(d13.presenting.pane)} over the body ${JSON.stringify(d13.presenting.body)}, ${d13.presenting.vis}, projects ${JSON.stringify(d13.presenting.names)}), and leaving it is shut again (${d13.left.collapsed}, ${d13.left.pane.h} px), inert shut (${d13.relaunched.pane.inert}) and not open (${d13.fresh.pane.inert}) or presenting (${d13.presenting.inert}) — ${d13.ok.g}; (h, 8.1's review) a label edited (${JSON.stringify(d13.label.before)}, "Q" sent ${JSON.stringify(d13.label.control)}), the divider dragged shut by the mouse: mid-drag ${JSON.stringify(d13.label.mid)}, released ${JSON.stringify(d13.label.after)}; "ZZ" typed then sent ${JSON.stringify(d13.label.typed)} — ${d13.ok.h}`, Object.values(d13.ok).every(Boolean)]);
     await edit(sp, [["setPaneHeight", null]]);
     await settle(sp);
 
@@ -25411,13 +25429,12 @@ const trackerPane = await (async () => {
         await pg.mouse.move(s.split.cx, enter ? s.split.y + 0.5 : s.split.y + 120, { steps: 1 });
         return pg.evaluate((FS) => {
           const line = document.querySelector(".tracker-split");
-          const grip = document.querySelector(".tracker-splitgrip");
-          const anims = [...line.getAnimations(), ...grip.getAnimations()];
+          const anims = line.getAnimations({ subtree: true });
           for (const a of anims) a.pause();
           const runs = anims.map((a) => [a.transitionProperty, a.effect.getTiming().duration, a.effect.getTiming().delay, a.effect.getTiming().easing]);
           const samples = FS.map((f) => {
             for (const a of anims) a.currentTime = a.effect.getTiming().delay + f * a.effect.getTiming().duration;
-            return { op: parseFloat(getComputedStyle(grip).opacity), line: getComputedStyle(line).backgroundColor };
+            return { op: parseFloat(getComputedStyle(line, "::after").opacity), fade: parseFloat(getComputedStyle(line, "::before").opacity) };
           });
           for (const a of anims) a.finish();
           return { runs, samples };
@@ -25434,17 +25451,16 @@ const trackerPane = await (async () => {
       await mp.waitForTimeout(250);
       const splitMiss = (r, enter) => {
         const m = [];
-        if (!same(r.runs.map((x) => x.join(" ")).sort(), ["background-color 180 0 ease", "opacity 180 0 ease"])) m.push(`${enter ? "in" : "out"}: ran ${JSON.stringify(r.runs)}`);
+        if (!same(r.runs.map((x) => x.join(" ")).sort(), ["opacity 180 0 ease", "opacity 180 0 ease"])) m.push(`${enter ? "in" : "out"}: ran ${JSON.stringify(r.runs)}`);
         r.samples.forEach((x, i) => {
           const p = enter ? EASE_CURVE(FS[i]) : 1 - EASE_CURVE(FS[i]);
-          const a = rgbaOf(x.line)?.[3];
-          if (!near(x.op, p, 0.01) || !(typeof a === "number" && Math.abs(a - 0.08 * p) <= 0.006)) m.push(`${enter ? "in" : "out"} at ${FS[i]}: grip ${r2(x.op)} line ${x.line} want ${r2(p)} / alpha ${r2(0.08 * p)}`);
+          if (!near(x.op, p, 0.01) || !near(x.fade, 1 - p, 0.01)) m.push(`${enter ? "in" : "out"} at ${FS[i]}: solid ${r2(x.op)} fading ${r2(x.fade)} want ${r2(p)} / ${r2(1 - p)}`);
         });
         return m;
       };
       log.m5 = { chev: m5.chev, done: m5.done, caret: m5.caret, splitIn: m5.splitIn, splitOut: m5.splitOut };
       const m5miss = [...m5.chev.miss.map((x) => `chevron ${x}`), ...m5.done.miss.map((x) => `completed ${x}`), ...m5.caret.miss.map((x) => `caret ${x}`), ...splitMiss(m5.splitIn, true), ...splitMiss(m5.splitOut, false)];
-      checks.push([`29 M5 (3.6): the hovers arrive at once and fade out on \`ease\` — moving onto a chevron, a completed chevron and the caret starts no transition (${JSON.stringify([m5.chev.inn.running, m5.done.inn.running, m5.caret.inn.running])}) and shows ${m5.chev.inn.v}, ${m5.done.inn.v}, ${m5.caret.inn.v} at once; leaving starts one 200 ms \`ease\` each (${JSON.stringify(m5.chev.out.runs)}), sampled at ${FS.join(", ")}: the chevron ${m5.chev.out.samples.join(" → ")}, the caret ${m5.caret.out.samples.join(" → ")}; the divider's grip fades in (${m5.splitIn.samples.map((x) => r2(x.op)).join(" → ")}) and out (${m5.splitOut.samples.map((x) => r2(x.op)).join(" → ")}) over 180 ms \`ease\` with its line${m5miss.length ? ` — MISS ${m5miss.slice(0, 8).join("; ")}` : ""}`, m5miss.length === 0]);
+      checks.push([`29 M5 (3.6): the hovers arrive at once and fade out on \`ease\` — moving onto a chevron, a completed chevron and the caret starts no transition (${JSON.stringify([m5.chev.inn.running, m5.done.inn.running, m5.caret.inn.running])}) and shows ${m5.chev.inn.v}, ${m5.done.inn.v}, ${m5.caret.inn.v} at once; leaving starts one 200 ms \`ease\` each (${JSON.stringify(m5.chev.out.runs)}), sampled at ${FS.join(", ")}: the chevron ${m5.chev.out.samples.join(" → ")}, the caret ${m5.caret.out.samples.join(" → ")}; the divider's solid line fades in (${m5.splitIn.samples.map((x) => r2(x.op)).join(" → ")}) and out (${m5.splitOut.samples.map((x) => r2(x.op)).join(" → ")}) over 180 ms \`ease\` as the fading one goes and comes${m5miss.length ? ` — MISS ${m5miss.slice(0, 8).join("; ")}` : ""}`, m5miss.length === 0]);
       await mp.close();
 
       // M6: a finger on the lanes (D19, D13) on the iPad page with a touchscreen: every element from a chevron (in the
@@ -35238,6 +35254,63 @@ const polish2 = await (async () => {
     await pg.waitForTimeout(900);
     L.expanded = await drawn();
     checks.push(["39 A3: on a parent ⌘↑ / ⌘↓ jump too and collapse nothing (Alpha, Zulu); ⌘E / ⌘D still collapse and expand it", same(L.parentUp, [{ row: "oa", at: 0 }, 1]) && same(L.parentDown, [{ row: "oz", at: 4 }, 1]) && L.collapsed === 0 && L.expanded === 1]);
+
+    // ---- the tracker's handle and the Focus Pane's stage bar ----
+    const TRK39 = [
+      node("tp", null, -4096, "PromptFlow", "bulletPoint", { trackerRole: "project" }),
+      node("ts", "tp", 0, "Desktop polish", "bulletPoint", { trackerRole: "stage" }),
+      node("tm", "tp", 1024, "Mobile", "bulletPoint", { trackerRole: "stage" }),
+      ...["Pills", "Icons", "Drag"].map((t, i) => node(`ta${i}`, "ts", i * 1024, t, "checkbox", i === 1 ? { isHighlighted: true, focusPosition: 1024 } : {})),
+      ...["Caret", "Paste"].map((t, i) => node(`tb${i}`, "tm", i * 1024, t, "checkbox")),
+      node("tk", "ta1", 0, "Draw it", "checkbox"),
+      node("tq", null, -2048, "Second", "bulletPoint", { trackerRole: "project" }),
+      node("tr", "tq", 0, "Only stage", "bulletPoint", { trackerRole: "stage" }),
+      node("tc", "tr", 0, "Only phase", "checkbox"),
+      ...OUT39,
+    ];
+    const tg = await open39(TRK39, { focusPaneExpanded: true });
+    const pane39 = () =>
+      tg.evaluate(async () => {
+        const body = document.querySelector(".app-body"), pane = document.querySelector(".tracker-pane"), hit = document.querySelector(".tracker-splithit").getBoundingClientRect();
+        return { h: Math.round(pane.getBoundingClientRect().height), shut: body.classList.contains("tracker-collapsed"), inert: pane.inert, view: (await window.__PF_APP_IMPORT("/src/state/windowState.ts")).useWindowState.getState().tracker.paneHeight, y: hit.top + hit.height / 2, x: hit.left + hit.width / 2 };
+      });
+    const dbl39 = async () => {
+      const g = await pane39();
+      await tg.mouse.dblclick(g.x, g.y);
+      await tg.waitForTimeout(250);
+      return pane39();
+    };
+    // A label being edited in the pane as it shuts: its edit ends with the pane.
+    await tg.locator('.tracker-project[data-project-id="tp"] .tracker-pname').click();
+    const edit0 = await tg.evaluate(() => document.querySelectorAll(".tracker-editing").length);
+    const T = (log.handle = { before: await pane39() });
+    await tg.mouse.click(T.before.x, T.before.y);
+    await tg.waitForTimeout(600);
+    T.single = await pane39();
+    await tg.locator('.tracker-project[data-project-id="tp"] .tracker-pname').click();
+    T.shut = await dbl39();
+    T.editing = [edit0, await tg.evaluate(() => document.querySelectorAll(".tracker-editing").length + (document.querySelector(".tracker-pane").contains(document.activeElement) ? 1 : 0))];
+    await tg.waitForTimeout(600);
+    T.again = await dbl39();
+    await tg.mouse.move(T.again.x, T.again.y);
+    await tg.mouse.down();
+    await tg.mouse.move(T.again.x, T.again.y + 200, { steps: 4 });
+    await tg.mouse.up();
+    await tg.waitForTimeout(150);
+    T.dragged = await pane39();
+    checks.push(["39 B1: a double-click on the tracker's handle snaps the pane fully shut (stored as a drag to the top stores it), out of reach, a label's edit ended with it; one click does nothing", T.before.h > 200 && T.single.h === T.before.h && T.single.view === null && T.shut.h === 0 && T.shut.shut && T.shut.inert && T.shut.view === 0 && same(T.editing, [1, 0])]);
+    checks.push(["39 B1: …one way only — a double-click on the shut pane's handle leaves it shut, and a drag down opens it", T.again.h === 0 && T.again.view === 0 && T.dragged.h > 150 && !T.dragged.shut && T.dragged.view === T.dragged.h]);
+    log.bar = await tg.evaluate(() => {
+      const row = document.querySelector(".focus-row"), cs = (el) => getComputedStyle(el), h = (el) => +el.getBoundingClientRect().height.toFixed(2);
+      const chip = row.querySelector(".focus-chip-phase"), seg = [...row.querySelectorAll(".focus-stage")], label = seg[0].querySelector(".focus-stage-long"), track = row.querySelector(".focus-stage-track");
+      return {
+        chip: { h: h(chip), font: cs(chip).fontSize, pad: cs(chip).padding, radius: cs(chip).borderRadius },
+        seg: { h: [...new Set(seg.map(h))], font: cs(seg[0]).fontSize, pad: cs(label).padding, radius: cs(track).borderRadius },
+        // The g of "Planning" keeps its descender: the label clips at its padding's edge, which is further below the baseline.
+        clip: parseFloat(cs(label).paddingBottom) >= 0.25 * parseFloat(cs(label).fontSize),
+      };
+    });
+    checks.push(["39 B2: the Focus Pane's stage bar has the chips' dimensions — each segment a chip's height, at its font size, its padding (equal on all four sides) and its corners", same(log.bar.seg.h, [log.bar.chip.h]) && log.bar.seg.font === log.bar.chip.font && log.bar.seg.pad === log.bar.chip.pad && !log.bar.chip.pad.includes(" ") && log.bar.seg.radius === log.bar.chip.radius && log.bar.clip]);
     ranToEnd = true;
   } catch (err) {
     log.aborted = String(err?.stack ?? err).slice(0, 600);

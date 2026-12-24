@@ -303,9 +303,8 @@ body {
 }
 
 /* The divider between the tracker and the outline (pt.css `.pf-split`): its 1px row stays in the
-   layout either way, so nothing moves when it shows. On the desktop it is hidden at rest; on the
-   iPad it is always drawn. Its handle, the desktop's fade-in and the drag's look (step 3.4) are
-   components/ProjectTracker.css's. */
+   layout either way, so nothing moves with how it is drawn. The iPad's is this hairline; the
+   desktop's line, its handle and the drag's look (step 3.4) are components/ProjectTracker.css's. */
 .tracker-split {
   grid-area: split;
   position: relative;
@@ -4220,13 +4219,17 @@ body {
    and leaves them square in between; the fill itself is a plain rectangle. Every value is
    em of the bar's own font, so the whole control tracks ⌘+/⌘−.
 
+   Its segments are the CHIPS' size (Ryan, 2026-12-23): `.focus-chip`'s font size, its 0.42em of
+   padding on all four sides round a label trimmed to the cap band, so its height, and its corners.
+   The lettering stays the bar's own — words as written, not capitals.
+
    THREE widths, all container queries on the bar itself (measured in WebKit, in the bar's
    em: the longest label, "Deploying", is 4.91em; "Deploy" is 3.40em; each cell adds its
-   1em of padding):
-     ≥ 24em  one row, full labels — the mockup. Four cells of 5.91em = 23.65em.
+   0.84em of padding):
+     ≥ 24em  one row, full labels — the mockup. Four cells of 5.75em = 23em.
      < 24em  a 2×2 grid, full labels. The sidebar dock at its DEFAULT 280px gives the bar
-             ~17em, which no single row can serve well: abbreviated, four equal cells need
-             17.6em. The sidebar has height to spare and no width, so it wraps.
+             ~18em, which no single row can serve. The sidebar has height to spare and no
+             width, so it wraps.
      < 12em  2×2 with abbreviated labels, for the dock's narrowest widths.
    Below that the labels ellipsize — the last resort, at a 180px dock. */
 /* A row's disc shows or hides its stage selector, and the bar CLOSES rather than snapping:
@@ -4256,9 +4259,9 @@ body {
 }
 
 .focus-stages {
-  max-width: 30em;
-  margin-top: 0.85em;
-  font-size: 0.7em;
+  max-width: 27em;
+  margin-top: 0.76em;
+  font-size: 0.78em; /* `.focus-chip`'s */
   /* The layout switches on the BAR's width, not the pane's: the bar is capped and the
      docks differ. A container query only reaches DESCENDANTS, which is why the grid is the
      inner `.focus-stage-track` and not this box. */
@@ -4269,7 +4272,7 @@ body {
   position: relative;
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
-  border-radius: 0.6em;
+  border-radius: 0.3em; /* `.focus-chip`'s */
   background: rgba(255, 255, 255, 0.055);
   overflow: hidden;
 }
@@ -4319,8 +4322,9 @@ body {
   background: transparent;
   font: inherit;
   font-weight: 600;
+  line-height: 1;
   color: rgba(255, 255, 255, 0.45);
-  padding: 0.5em;
+  padding: 0; /* the label's: see below */
   cursor: pointer;
   transition: color 200ms ease;
 }
@@ -4342,10 +4346,14 @@ body {
 }
 
 /* The ellipsis lives on the label spans, not the button: a WebKit button lays its content
-   out in an anonymous inner box that `text-overflow` on the button never reaches. */
+   out in an anonymous inner box that `text-overflow` on the button never reaches. The padding is
+   here too — the chips' — because the label is trimmed to its cap band and clips: inside the
+   clip it is what leaves the g's and the p's their descenders. */
 .focus-stage-long,
 .focus-stage-short {
   display: block;
+  padding: 0.42em;
+  text-box: trim-both cap alphabetic;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
