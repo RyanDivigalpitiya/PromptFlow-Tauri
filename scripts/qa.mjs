@@ -13371,7 +13371,8 @@ const kbd = await (async () => {
       const { useWindowState } = await import("/src/state/windowState.ts");
       const s = useWindowState.getState();
       return {
-        calls: window.__PF_QA_CALLS.slice(n).filter((c) => !c.cmd.startsWith("plugin:") && c.cmd !== "log_msg"),
+        // (The page's own start reads the spike setting, some seconds late on a cold dev server: no key sent that.)
+        calls: window.__PF_QA_CALLS.slice(n).filter((c) => !c.cmd.startsWith("plugin:") && c.cmd !== "log_msg" && c.cmd !== "get_setting"),
         at: window.__PF_QA_AT.slice(-4),
         selected: [...document.querySelectorAll(".node-row.selected")].map((r) => r.dataset.nodeId),
         focusId: s.focusId,

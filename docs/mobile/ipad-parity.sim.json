@@ -2,11 +2,11 @@
  "schema": 1,
  "_doc": "The latest GREEN Phase 3 simulator check (scripts/sim-phase3-check.sh), copied in at step 3.5 (design-p3 §7) — EVIDENCE, never an oracle: nothing reads it to judge a run (the judge's inputs are ipad-parity.expect.json and ipad-parity.desktop.json). docs/mobile/ipad-parity.md's simulator column is filled from it. Node ids are the harness's throwaway store's.",
  "run": {
-  "evidence": "target/sim-phase3-check/20261223-140543",
-  "sha": "7f2a6d3",
-  "app": "app-plain/PromptFlow.app",
+  "evidence": "target/sim-phase3-check/20261223-215048",
+  "sha": "93c5502",
+  "app": "PromptFlow-sim.app",
   "simulator": "90246A0F-7BF0-4713-A9A5-B542E2FFD926 (iPad Pro 13-inch (M5), iOS 26.5)",
-  "store": "pf3-20261223-140543.sqlite",
+  "store": "pf3-20261223-215048.sqlite",
   "gating": [
    "launch",
    "assistant",
@@ -24,7 +24,7 @@
    "caret"
   ],
   "steps": "launch,first-focus,menu,keys,effects,shots",
-  "date": "Wed Dec 23 14:05:44 EST 2026"
+  "date": "Wed Dec 23 21:50:49 EST 2026"
  },
  "groups": {
   "launch": "pass",
@@ -326,7 +326,7 @@
     "count": 1,
     "trusted": true,
     "via": "native",
-    "prevented": false,
+    "prevented": true,
     "target": "editor",
     "key": "ArrowUp",
     "verdict": "pass"
@@ -802,6 +802,17 @@
     "prevented": true,
     "target": "editor",
     "key": "o",
+    "verdict": "pass"
+   },
+   "⌘⇧KeyP": {
+    "combo": "cmd+shift+p",
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "prevented": true,
+    "target": "editor",
+    "key": "p",
     "verdict": "pass"
    },
    "⌘KeyZ": {
@@ -1598,6 +1609,17 @@
     "key": "o",
     "verdict": "pass"
    },
+   "⌘⇧KeyP": {
+    "combo": "cmd+shift+p",
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "prevented": true,
+    "target": "body",
+    "key": "p",
+    "verdict": "pass"
+   },
    "⌘KeyZ": {
     "combo": "cmd+z",
     "arrived": true,
@@ -2215,6 +2237,17 @@
     "prevented": false,
     "target": "editor",
     "key": "o",
+    "verdict": "pass"
+   },
+   "⌘⇧KeyP": {
+    "combo": "cmd+shift+p",
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "prevented": true,
+    "target": "editor",
+    "key": "p",
     "verdict": "pass"
    },
    "⌘KeyZ": {
@@ -3610,7 +3643,7 @@
    ],
    "text": "undo me",
    "pre": "undo me",
-   "gap": 3095
+   "gap": 3069
   },
   {
    "group": "history",
@@ -3634,7 +3667,7 @@
    ],
    "text": "undo me",
    "pre": "undo me",
-   "gap": 3111
+   "gap": 3077
   },
   {
    "group": "caret",
@@ -3645,13 +3678,13 @@
    "group": "caret",
    "step": "nothing focused, ↓: the caret Escape put away is back in its row at its old offset, and a typed letter lands there",
    "verdict": "pass",
-   "leaf": "fda992c0-55c7-4909-92f6-c805ff457b83",
+   "leaf": "bf1e6b1f-04ec-4938-9d97-04a73fa4b71c",
    "away": [
     null,
     "body"
    ],
    "back": [
-    "fda992c0-55c7-4909-92f6-c805ff457b83",
+    "bf1e6b1f-04ec-4938-9d97-04a73fa4b71c",
     "editor",
     [
      3,
@@ -3668,13 +3701,13 @@
    "group": "caret",
    "step": "nothing focused, ↑: the caret Escape put away is back in its row at its old offset, and a typed letter lands there",
    "verdict": "pass",
-   "leaf": "8677a406-46f8-41ea-926c-4ff1668520ff",
+   "leaf": "085be257-85d0-400b-a3f3-e2817e009f8b",
    "away": [
     null,
     "body"
    ],
    "back": [
-    "8677a406-46f8-41ea-926c-4ff1668520ff",
+    "085be257-85d0-400b-a3f3-e2817e009f8b",
     "editor",
     [
      3,
@@ -3691,13 +3724,13 @@
    "group": "caret",
    "step": "⌘4: the row becomes a divider and the next letter goes in at the start of the row below",
    "verdict": "pass",
-   "want": "8cdf81ff-0d0a-43c7-b816-497dd5b8a491",
-   "focus": "8cdf81ff-0d0a-43c7-b816-497dd5b8a491",
+   "want": "a5bea939-57b9-4062-bd72-5e87684de812",
+   "focus": "a5bea939-57b9-4062-bd72-5e87684de812",
    "sel": [
     0,
     0
    ],
-   "typed_in": "8cdf81ff-0d0a-43c7-b816-497dd5b8a491",
+   "typed_in": "a5bea939-57b9-4062-bd72-5e87684de812",
    "len": [
     36,
     37
@@ -3708,13 +3741,13 @@
    "group": "caret",
    "step": "⌘⇧E: the caret's row is collapsed away and the next letter goes in at the end of its root",
    "verdict": "pass",
-   "want": "8347cab3-fcad-4541-957b-263ebe56ae5f",
-   "focus": "8347cab3-fcad-4541-957b-263ebe56ae5f",
+   "want": "1e705b41-c471-4243-95eb-b3df978a18ff",
+   "focus": "1e705b41-c471-4243-95eb-b3df978a18ff",
    "sel": [
     3,
     3
    ],
-   "typed_in": "8347cab3-fcad-4541-957b-263ebe56ae5f",
+   "typed_in": "1e705b41-c471-4243-95eb-b3df978a18ff",
    "len": [
     3,
     4
@@ -3725,13 +3758,13 @@
    "group": "caret",
    "step": "⌘Z of a Return: the row is whole again and the next letter goes in at the join",
    "verdict": "pass",
-   "want": "2d4ff409-03a0-4235-a374-093eea700db7",
-   "focus": "2d4ff409-03a0-4235-a374-093eea700db7",
+   "want": "fe5423cd-b1b3-452d-ab67-b74aec1d5aa3",
+   "focus": "fe5423cd-b1b3-452d-ab67-b74aec1d5aa3",
    "sel": [
     2,
     2
    ],
-   "typed_in": "2d4ff409-03a0-4235-a374-093eea700db7",
+   "typed_in": "fe5423cd-b1b3-452d-ab67-b74aec1d5aa3",
    "len": [
     3,
     4
@@ -3742,19 +3775,19 @@
    "group": "caret",
    "step": "⌘O, then ⌘[: the caret stays in its row through both, and the next letter goes in there",
    "verdict": "pass",
-   "want": "091f5e8c-7b0c-443b-af89-5dc8d6c25872",
-   "focus": "091f5e8c-7b0c-443b-af89-5dc8d6c25872",
+   "want": "82e9f817-c9b5-4a8c-9a38-b240d82042c7",
+   "focus": "82e9f817-c9b5-4a8c-9a38-b240d82042c7",
    "sel": [
     3,
     3
    ],
-   "typed_in": "091f5e8c-7b0c-443b-af89-5dc8d6c25872",
+   "typed_in": "82e9f817-c9b5-4a8c-9a38-b240d82042c7",
    "len": [
     3,
     4
    ],
    "text": "abcZ",
-   "zoomed_focus": "091f5e8c-7b0c-443b-af89-5dc8d6c25872"
+   "zoomed_focus": "82e9f817-c9b5-4a8c-9a38-b240d82042c7"
   },
   {
    "group": "caret",
@@ -3795,26 +3828,26 @@
    "group": "clipboard",
    "step": "⌘V of them into a row pastes two NODES below it, its siblings, the caret at the end of the last — and nothing into the row's text",
    "verdict": "pass",
-   "leaf": "f2be2c65-a2ae-4621-b261-f2e07acb6737",
+   "leaf": "df85ae32-58e7-4672-afb0-762a12a1dba1",
    "new": [
-    "ec64af2a-a09a-48db-854f-5173c634f9ea",
-    "4a88fd28-7559-4570-a8e9-b1f275e30314"
+    "00af81ac-37ce-4fd7-beb7-49768dfe1465",
+    "332530cf-8e40-415f-b317-24729bc7f3ab"
    ],
    "below": [
-    "ec64af2a-a09a-48db-854f-5173c634f9ea",
-    "4a88fd28-7559-4570-a8e9-b1f275e30314"
+    "00af81ac-37ce-4fd7-beb7-49768dfe1465",
+    "332530cf-8e40-415f-b317-24729bc7f3ab"
    ],
    "walk": [
     [
-     "4a88fd28-7559-4570-a8e9-b1f275e30314",
+     "332530cf-8e40-415f-b317-24729bc7f3ab",
      3
     ],
     [
-     "ec64af2a-a09a-48db-854f-5173c634f9ea",
+     "00af81ac-37ce-4fd7-beb7-49768dfe1465",
      5
     ],
     [
-     "f2be2c65-a2ae-4621-b261-f2e07acb6737",
+     "df85ae32-58e7-4672-afb0-762a12a1dba1",
      3
     ]
    ],
@@ -3897,7 +3930,7 @@
   },
   "typing latency (keydown to paint, ms)": {
    "n": 200,
-   "p50": 15.5
+   "p50": 15.0
   },
   "type-math": {
    "text": "12*3=",
@@ -3977,11 +4010,11 @@
   "homes": [
    {
     "a": [
-     516.0999999999999,
+     516.1000000000001,
      688.04
     ],
     "b": [
-     716.0999999999999,
+     716.1000000000001,
      488.04
     ]
    }
