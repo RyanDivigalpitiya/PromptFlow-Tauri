@@ -1474,7 +1474,7 @@ g_present() {
   dump
   keep dock-open
   shot 08-dock-open
-  check "a tap on the dots opens the dock: its row of two switches, the scrim for a finger's outside tap (D19)" "jq -e '.tracker.present.dock.open and .tracker.present.dock.dotsExpanded == \"true\" and (.tracker.present.dock.toggles | length) == 2 and all(.tracker.present.dock.toggles[]; .hit) and .tracker.present.scrim != null' '$BASE/dom.json'"
+  check "a tap on the dots opens the dock: its row of three switches (SHOW STAGE NUMBERS since 2026-12-23), the scrim for a finger's outside tap (D19)" "jq -e '.tracker.present.dock.open and .tracker.present.dock.dotsExpanded == \"true\" and (.tracker.present.dock.toggles | length) == 3 and all(.tracker.present.dock.toggles[]; .hit) and .tracker.present.scrim != null' '$BASE/dom.json'"
   # Outside: the stage's top-left corner, away from the lanes, the dock and PROJECTS.
   out=$(jq -c '.tracker.present.stage | {x: (.x + 40), y: (.y + 40)}' "$BASE/dom.json")
   vbefore=$(djc .tracker.view)
