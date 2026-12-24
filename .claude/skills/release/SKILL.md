@@ -10,7 +10,7 @@ Follow these steps in order. Stop and report if any step fails.
 
 ## 0. Preflight
 
-- Work from the repo root (`/Users/ryandiv/Code/PromptFlow-Tauri`). All paths below are relative to it.
+- Work from the repo root (`/Users/ryandiv/Code/PromptFlow/PromptFlow-Tauri`). All paths below are relative to it.
 - The release bundle lands at `src-tauri/target/release/bundle/macos/PromptFlow.app`
   (`productName` is `PromptFlow`, identifier `com.ryandiv.promptflow-tauri`).
 - Optional but recommended before a real release: `npm test && (cd src-tauri && cargo test) && npx tsc --noEmit`.
