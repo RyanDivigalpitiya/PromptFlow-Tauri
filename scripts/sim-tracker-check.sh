@@ -941,7 +941,7 @@ calibrate() {
 
 # The tracker view's default (D12, lib/trackerView.ts DEFAULT_TRACKER_VIEW), as the dump writes it
 # (src/spike/trackerCheck.test.ts holds the two together).
-DEFAULT_VIEW='{"chevrons":{},"folded":[],"shutStages":[],"paneHeight":null,"present":{"hidden":[],"showMarker":true,"autoCollapse":false,"markers":{}}}'
+DEFAULT_VIEW='{"chevrons":{},"folded":[],"shutStages":[],"paneHeight":null,"present":{"hidden":[],"showMarker":true,"autoCollapse":false,"showStageNumbers":true,"markers":{}}}'
 
 # isolate — the group's clean start: `viewport-restore` first, then `reset` (the tracker's view to its
 # default, Presentation Mode left, a label's edit and a marker's drag ended), `blur`, `pane-close`,

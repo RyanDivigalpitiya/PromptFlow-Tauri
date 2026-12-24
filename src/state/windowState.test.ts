@@ -68,7 +68,7 @@ describe("the tracker's view in the window state", () => {
   it("restores its own window's view, sanitized: a corrupt part costs only itself, and the rest of the window state is untouched", async () => {
     localStorage.setItem("pf.win.main", JSON.stringify({ ...legacy, tracker: { chevrons: { apollo: { a2: true, a3: 9 } }, folded: "apollo", paneHeight: 380, present: { showMarker: "no", markers: { apollo: "a3", x: 1 } } } }));
     const s = (await load()).getState();
-    expect(s.tracker).toEqual({ chevrons: { apollo: { a2: true } }, folded: [], shutStages: [], paneHeight: 380, present: { hidden: [], showMarker: true, autoCollapse: false, markers: { apollo: "a3" } } });
+    expect(s.tracker).toEqual({ chevrons: { apollo: { a2: true } }, folded: [], shutStages: [], paneHeight: 380, present: { hidden: [], showMarker: true, autoCollapse: false, showStageNumbers: true, markers: { apollo: "a3" } } });
     expect(s.fontSize).toBe(18);
     localStorage.setItem("pf.win.main", JSON.stringify({ ...legacy, tracker: "garbage" }));
     const t = (await load()).getState();

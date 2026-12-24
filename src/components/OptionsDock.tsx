@@ -3,7 +3,7 @@
 import { memo, useEffect, useRef, useState } from "react";
 import type React from "react";
 import { tapRegionRef } from "../lib/touchPress";
-import { setAutoCollapse, setShowMarker } from "../lib/trackerView";
+import { setAutoCollapse, setShowMarker, setShowStageNumbers } from "../lib/trackerView";
 import { useWindowState } from "../state/windowState";
 import { Toggle } from "./toggles/Toggle";
 
@@ -14,7 +14,7 @@ import { Toggle } from "./toggles/Toggle";
  * (`.pm-bottom`, ProjectTracker.tsx), mounted only while presenting, and it starts closed at every entry.
  *
  * At rest it is three bare dots — no border, no fill. A mouse coming onto them (Ryan, 2026-12-23), a click or
- * a tap opens the row of the two switches, SHOW CURRENT MARKER and AUTO-COLLAPSE OTHER CHEVRONS: the row opens from zero width (grid columns
+ * a tap opens the row of the three switches, SHOW CURRENT MARKER, AUTO-COLLAPSE OTHER CHEVRONS and SHOW STAGE NUMBERS (Ryan, 2026-12-23): the row opens from zero width (grid columns
  * 0fr → 1fr) with its content centred in the clip, so it grows outwards from where the dots were, while the
  * dots fade and stretch (scaleX 2.4), all on one clock, 500 ms of cubic-bezier(0.16, 1, 0.3, 1), the same
  * both ways. The dock is 44 / 14 em tall in both states, so nothing above it moves.
@@ -30,13 +30,13 @@ import { Toggle } from "./toggles/Toggle";
  *
  * The switches follow the SPARC Design System: its Toggle (`toggles/Toggle.tsx`, adopted at 3d02d33 in step
  * 5.7), the plain track with no on colour, 36 × 20 at the tracker's em (D17). Each is bound to the window's
- * view (D12, `present.showMarker`, default on, and `present.autoCollapse`, default off) and flips it through
+ * view (D12, `present.showMarker`, default on, `present.autoCollapse`, default off, and `present.showStageNumbers`, default on) and flips it through
  * `updateTracker`, read from the view at the click: per window, persisted, never synced. Switching SHOW
  * CURRENT MARKER puts every dragged marker back to its default (D15, `setShowMarker`); the marker itself is
  * ProjectTracker.tsx's (step 5.8). AUTO-COLLAPSE is what `TrackerChevron` reads on an expand (D16, step 5.5). Nothing here takes a
  * Tab stop (D20), and a press keeps the outline's caret (the pane's `keepCaret`).
  */
-export const OptionsDock = memo(function OptionsDock({ showMarker, autoCollapse }: { showMarker: boolean; autoCollapse: boolean }) {
+export const OptionsDock = memo(function OptionsDock({ showMarker, autoCollapse, showStageNumbers }: { showMarker: boolean; autoCollapse: boolean; showStageNumbers: boolean }) {
   /** Open, and whether a finger, a pen or a key opened it (then a press outside closes it, not a leave). */
   const [state, setState] = useState<{ open: boolean; touch: boolean }>({ open: false, touch: false });
   /** What pressed the dots last (`pointerType`), taken by the click that follows. */
@@ -83,6 +83,7 @@ export const OptionsDock = memo(function OptionsDock({ showMarker, autoCollapse 
   };
   const flipMarker = () => useWindowState.getState().updateTracker((v) => setShowMarker(v, !v.present.showMarker));
   const flipAuto = () => useWindowState.getState().updateTracker((v) => setAutoCollapse(v, !v.present.autoCollapse));
+  const flipNumbers = () => useWindowState.getState().updateTracker((v) => setShowStageNumbers(v, !v.present.showStageNumbers));
 
   return (
     <>
@@ -106,6 +107,10 @@ export const OptionsDock = memo(function OptionsDock({ showMarker, autoCollapse 
               <div className="pm-opt">
                 <span>Auto-collapse other chevrons</span>
                 <Toggle checked={autoCollapse} onChange={flipAuto} ariaLabel="Auto-collapse other chevrons" tabIndex={-1} />
+              </div>
+              <div className="pm-opt">
+                <span>Show stage numbers</span>
+                <Toggle checked={showStageNumbers} onChange={flipNumbers} ariaLabel="Show stage numbers" tabIndex={-1} />
               </div>
             </div>
           </div>

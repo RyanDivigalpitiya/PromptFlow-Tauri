@@ -22570,7 +22570,7 @@ const trackerPane = await (async () => {
     await vp.waitForTimeout(350);
     v1.resetStored = (await storedOf(vp)).own?.paneHeight;
     log.v1 = v1;
-    const DEFAULT_VIEW = { chevrons: {}, folded: [], shutStages: [], paneHeight: null, present: { hidden: [], showMarker: true, autoCollapse: false, markers: {} } };
+    const DEFAULT_VIEW = { chevrons: {}, folded: [], shutStages: [], paneHeight: null, present: { hidden: [], showMarker: true, autoCollapse: false, showStageNumbers: true, markers: {} } };
     checks.push([`29 V1 (3.2, D12): a window starts at the default view (${JSON.stringify(v1.start)}); a pane height set through the window state is drawn (${v1.drawn} px, the outline's rows covering: ${v1.cover}) and persisted to the window's own key and the seed (${v1.stored.own?.paneHeight} / ${v1.stored.seed?.paneHeight}); a window too short for it draws the body less the outline's floor (${v1.short.pane} of ${v1.short.body}) while the stored height stays ${v1.short.view}, and back at 900 it is ${v1.back} again; cleared, the default is back (${v1.reset}, stored ${v1.resetStored})`, same(v1.start, DEFAULT_VIEW) && near(v1.drawn, 450) && v1.cover && v1.stored.own?.paneHeight === 450 && v1.stored.seed?.paneHeight === 450 && near(v1.short.pane, v1.short.body - 216) && v1.short.view === 450 && near(v1.back, 450) && near(v1.reset, 338) && v1.resetStored === null]);
     await vp.close();
 
@@ -22606,7 +22606,7 @@ const trackerPane = await (async () => {
     await wb.waitForTimeout(350);
     v2.after = { a: (await storedOf(wa, "main")).own?.folded ?? null, b: (await storedOf(wb, "w1")).own?.folded ?? null, aState: (await viewOf(wa)).folded };
     log.v2 = v2;
-    const WANT_V2 = { chevrons: { pa: { pap3: true } }, folded: ["pb"], shutStages: [], paneHeight: 300, present: { hidden: ["pb"], showMarker: false, autoCollapse: true, markers: { pa: "pap3" } } };
+    const WANT_V2 = { chevrons: { pa: { pap3: true } }, folded: ["pb"], shutStages: [], paneHeight: 300, present: { hidden: ["pb"], showMarker: false, autoCollapse: true, showStageNumbers: true, markers: { pa: "pap3" } } };
     checks.push([`29 V2 (3.2, D12): every part of the view — the chevrons clicked, by node id (only the one opened: Apollo's default, its first incomplete phase, is not written), folded projects, the pane's height, Presentation Mode's hidden projects, its two switches and a dragged marker — is persisted to the window's key and the seed (${JSON.stringify(v2.stored.own)}), and a NEW window inherits it all (${JSON.stringify(v2.seeded)}; its pane drawn at ${v2.seededPane} px); the new window's own fold then stays its own (main ${JSON.stringify(v2.after.a)}, w1 ${JSON.stringify(v2.after.b)})`, same(v2.set, WANT_V2) && same(v2.stored.own, WANT_V2) && same(v2.stored.seed, WANT_V2) && same(v2.seeded, WANT_V2) && near(v2.seededPane, 300) && same(v2.after.a, ["pb"]) && same(v2.after.aState, ["pb"]) && same(v2.after.b, ["pb", "pa"])]);
     await wb.close();
 
@@ -22635,7 +22635,7 @@ const trackerPane = await (async () => {
     const cp = await deskPage(PANE_NODES, { persist: { fontSize: 16, tracker: CORRUPT } });
     const v4 = { view: await viewOf(cp), font: await cp.evaluate(async (WS) => (await window.__PF_APP_IMPORT(WS)).useWindowState.getState().fontSize, WS), pane: (await layoutOf(cp)).pane?.h ?? null };
     log.v4 = v4;
-    checks.push([`29 V4 (3.2, D12): a corrupt persisted view (${JSON.stringify(CORRUPT)}) is sanitized on load to ${JSON.stringify(v4.view)} — wrong types back to their defaults, ids that are not strings and chevron states that are not booleans dropped, each id once, the lists of the build before the Phase 3 review (\`expanded\`) read no more — the window's other fields kept (text ${v4.font}), the pane at its default ${v4.pane} px`, same(v4.view, { chevrons: { pa: { pap3: true } }, folded: ["pb"], shutStages: [], paneHeight: null, present: { hidden: [], showMarker: true, autoCollapse: false, markers: { pa: "pap2" } } }) && v4.font === 16 && near(v4.pane, 338)]);
+    checks.push([`29 V4 (3.2, D12): a corrupt persisted view (${JSON.stringify(CORRUPT)}) is sanitized on load to ${JSON.stringify(v4.view)} — wrong types back to their defaults, ids that are not strings and chevron states that are not booleans dropped, each id once, the lists of the build before the Phase 3 review (\`expanded\`) read no more — the window's other fields kept (text ${v4.font}), the pane at its default ${v4.pane} px`, same(v4.view, { chevrons: { pa: { pap3: true } }, folded: ["pb"], shutStages: [], paneHeight: null, present: { hidden: [], showMarker: true, autoCollapse: false, showStageNumbers: true, markers: { pa: "pap2" } } }) && v4.font === 16 && near(v4.pane, 338)]);
     await cp.close();
 
     // ---- step 3.3: the lanes and the chevrons -----------------------------------------------------
@@ -30154,7 +30154,7 @@ const trackerPresent = await (async () => {
       folded: ["pb"],
       shutStages: ["pcs"],
       paneHeight: 300,
-      present: { hidden: ["pc"], showMarker: false, autoCollapse: true, markers: { pa: "pbp2" } },
+      present: { hidden: ["pc"], showMarker: false, autoCollapse: true, showStageNumbers: true, markers: { pa: "pbp2" } },
     };
     /** Everything a round trip must leave as it was: the view's bytes, both persisted payloads, the folds, chevrons and
      * gone rows as drawn, the pane's box, the outline's scroll place, rendered rows, collapse and its edited row's caret. */
@@ -30686,8 +30686,8 @@ const trackerPresent = await (async () => {
     const o2ok =
       O.open && O.dots.expanded === "true" && O.dots.opacity === 0 && near(scaleXOf(O.dots.transform), 2.4, 0.001) && O.dots.pe === "none" &&
       near(O.row.w, O.rowpad.w, 0.05) && O.rowin.opacity === 1 && O.rowin.vis === "visible" && near(O.rowin.cx, O.dock.cx, 0.05) &&
-      same(O.rowpad.pad, ["12px", "12px", "12px", "12px"]) && O.rowpad.h === 44 && O.rowpad.gap === "40px" && O.opts.length === 2 && near(O.opts[1].x - O.opts[0].r, 40, 0.05) && near(O.rowpad.w, 12 + O.opts[0].w + 40 + O.opts[1].w + 12, 0.1) &&
-      optOk(O.opts[0], "Show current marker", true) && optOk(O.opts[1], "Auto-collapse other chevrons", false) &&
+      same(O.rowpad.pad, ["12px", "12px", "12px", "12px"]) && O.rowpad.h === 44 && O.rowpad.gap === "40px" && O.opts.length === 3 && near(O.opts[1].x - O.opts[0].r, 40, 0.05) && near(O.opts[2].x - O.opts[1].r, 40, 0.05) && near(O.rowpad.w, 12 + O.opts[0].w + 40 + O.opts[1].w + 40 + O.opts[2].w + 12, 0.1) &&
+      optOk(O.opts[0], "Show current marker", true) && optOk(O.opts[1], "Auto-collapse other chevrons", false) && optOk(O.opts[2], "Show stage numbers", true) /* 2026-12-23 */ &&
       O.dock.h === 44 && near(O.dock.w, O.rowpad.w, 0.05) && near(O.dock.cx, R.dock.cx, 0.05) && same(O.stage, R.stage) && same(O.block, R.block) && same(O.bottom, R.bottom) && O.scrim === null;
     checks.push([`31 O2 (5.6): a mouse click opens the row — open ${O.open} (expanded ${O.dots.expanded}), the dots at ${O.dots.opacity} scaled ${scaleXOf(O.dots.transform)} taking ${O.dots.pe}; the row ${O.row.w} wide (its content ${O.rowpad.w}: padding ${O.rowpad.pad.join(" ")}, ${O.rowpad.h} tall, gap ${O.rowpad.gap}), the clip ${O.rowin.vis} at ${O.rowin.opacity}; ${O.opts.map((o) => `"${o.shown}" ${o.font}px ${o.weight} ls ${o.ls} lh ${o.lh} ${o.color}, ${o.gap} to a ${o.sw.w} × ${o.sw.h} switch aria-checked ${o.sw.checked} (Tab ${o.sw.tab}, thumb at ${o.sw.thumbX})`).join("; ")}; the dock ${O.dock.h} tall centred at ${O.dock.cx}; the stage ${same(O.stage, R.stage) ? "unmoved" : `MOVED ${JSON.stringify([R.stage, O.stage])}`}, the block ${same(O.block, R.block) ? "unmoved" : "MOVED"}; scrim ${O.scrim === null ? "none" : "SHOWN"}`, o2ok]);
 
@@ -30812,7 +30812,7 @@ const trackerPresent = await (async () => {
     // view with SHOW CURRENT MARKER off and AUTO-COLLAPSE on draws the switches so.
     const o5 = {};
     {
-      const pg = await deskPage(LAYOUT_NODES, { persist: { tracker: { chevrons: {}, folded: [], shutStages: [], paneHeight: null, present: { hidden: [], showMarker: true, autoCollapse: false, markers: { pa: "pap3" } } } } });
+      const pg = await deskPage(LAYOUT_NODES, { persist: { tracker: { chevrons: {}, folded: [], shutStages: [], paneHeight: null, present: { hidden: [], showMarker: true, autoCollapse: false, showStageNumbers: true, markers: { pa: "pap3" } } } } });
       await park(pg);
       await clickPlay(pg);
       await restAway(pg);
@@ -30848,7 +30848,7 @@ const trackerPresent = await (async () => {
       o5.offAfter = { before, open: await openCells(pg) };
       o5.cmds = await cmdsSince(pg, mark);
       await pg.close();
-      const lp = await deskPage(LAYOUT_NODES, { persist: { tracker: { chevrons: {}, folded: [], shutStages: [], paneHeight: null, present: { hidden: [], showMarker: false, autoCollapse: true, markers: {} } } } });
+      const lp = await deskPage(LAYOUT_NODES, { persist: { tracker: { chevrons: {}, folded: [], shutStages: [], paneHeight: null, present: { hidden: [], showMarker: false, autoCollapse: true, showStageNumbers: true, markers: {} } } } });
       await park(lp);
       await clickPlay(lp);
       await restAway(lp);
@@ -30859,14 +30859,14 @@ const trackerPresent = await (async () => {
     log.o5 = { v0: o5.v0.present, markerOff: { present: o5.markerOff.view.present, win: o5.markerOff.win, sw: o5.markerOff.dock.opts.map((o) => [o.sw.checked, o.sw.thumbX]) }, markerOn: o5.markerOn.view.present, autoOn: o5.autoOn.view.present, openBefore: o5.openBefore, autoAfter: o5.autoAfter, autoOff: o5.autoOff, offAfter: o5.offAfter, cmds: o5.cmds, loaded: o5.loaded };
     const swOf = (d, i) => d.opts[i].sw;
     const o5ok =
-      same(o5.v0.present, { hidden: [], showMarker: true, autoCollapse: false, markers: { pa: "pap3" } }) &&
-      same(o5.markerOff.view.present, { hidden: [], showMarker: false, autoCollapse: false, markers: {} }) && o5.markerOff.dock.open && swOf(o5.markerOff.dock, 0).checked === "false" && near(swOf(o5.markerOff.dock, 0).thumbX, 2, 0.05) &&
+      same(o5.v0.present, { hidden: [], showMarker: true, autoCollapse: false, showStageNumbers: true, markers: { pa: "pap3" } }) &&
+      same(o5.markerOff.view.present, { hidden: [], showMarker: false, autoCollapse: false, showStageNumbers: true, markers: {} }) && o5.markerOff.dock.open && swOf(o5.markerOff.dock, 0).checked === "false" && near(swOf(o5.markerOff.dock, 0).thumbX, 2, 0.05) &&
       swOf(o5.markerOff.dock, 0).track.bg === RGBA_TOGGLE.trackOff && swOf(o5.markerOff.dock, 0).thumbBg === RGBA_TOGGLE.thumbOff && same(o5.markerOff.win, o5.markerOff.view.present) &&
-      same(o5.markerOn.view.present, { hidden: [], showMarker: true, autoCollapse: false, markers: {} }) && swOf(o5.markerOn.dock, 0).checked === "true" && near(swOf(o5.markerOn.dock, 0).thumbX, 18, 0.05) &&
+      same(o5.markerOn.view.present, { hidden: [], showMarker: true, autoCollapse: false, showStageNumbers: true, markers: {} }) && swOf(o5.markerOn.dock, 0).checked === "true" && near(swOf(o5.markerOn.dock, 0).thumbX, 18, 0.05) &&
       o5.autoOn.view.present.autoCollapse === true && swOf(o5.autoOn.dock, 1).checked === "true" && near(swOf(o5.autoOn.dock, 1).thumbX, 18, 0.05) && o5.autoOn.dock.open &&
       o5.openBefore.length > 1 && same(o5.autoAfter.open, ["pcp5"]) && Object.values(o5.autoAfter.chev).every((c) => Object.entries(c).every(([k, v]) => v === (k === "pcp5"))) &&
       o5.autoOff === false && o5.offAfter.open.length === o5.offAfter.before.length + 1 && o5.offAfter.open.includes("pcp7") && o5.offAfter.before.every((id) => o5.offAfter.open.includes(id)) &&
-      same(o5.cmds, []) && same(o5.loaded, [["false", 2], ["true", 18]]);
+      same(o5.cmds, []) && same(o5.loaded, [["false", 2], ["true", 18], ["true", 18]]);
     checks.push([`31 O5 (5.6, D12, D15, D16): the switches are the window's view — SHOW CURRENT MARKER off ${JSON.stringify(o5.markerOff.view.present)} (the dragged marker ${JSON.stringify(o5.v0.present.markers)} gone; persisted ${same(o5.markerOff.win, o5.markerOff.view.present)}; drawn ${JSON.stringify(o5.markerOff.dock.opts.map((o) => [o.sw.checked, o.sw.thumbX]))}, the row still open ${o5.markerOff.dock.open}), on again ${JSON.stringify(o5.markerOn.view.present)}; AUTO-COLLAPSE on (${o5.autoOn.view.present.autoCollapse}) — an expand of Ceres's sixth chevron leaves open only ${JSON.stringify(o5.autoAfter.open)} of ${JSON.stringify(o5.openBefore)}; off (${o5.autoOff}) — an expand leaves ${JSON.stringify(o5.offAfter.open)}; nothing sent (${JSON.stringify(o5.cmds)}); loaded from a stored view the switches drawn ${JSON.stringify(o5.loaded)}`, o5ok]);
 
     // ---- O6 (5.6, D19): a finger, and a key --------------------------------------------------------------------------------
@@ -31779,7 +31779,7 @@ const trackerPresent = await (async () => {
       m1.closing === "popover-out-below-right | 0.14s | ease-in | both" ? null : `menu closing: ${m1.closing}`,
       m1.closed ? null : "menu not closed",
       m1.dock.dockClip === `opacity, visibility | 0.5s, 0s | 0s | ${DOCK_EASE}, linear` ? null : `dock clip open: ${m1.dock.dockClip}`,
-      same(m1.dockChecked, ["true", "false"]) ? null : `switches ${JSON.stringify(m1.dockChecked)}`,
+      same(m1.dockChecked, ["true", "false", "true"]) ? null : `switches ${JSON.stringify(m1.dockChecked)}`,
       ...[0, 1].flatMap((i) => [m1.dock[`track${i}`] === TRACK_MOTION ? null : `track ${i}: ${m1.dock[`track${i}`]}`, m1.dock[`thumb${i}`] === THUMB_MOTION ? null : `thumb ${i}: ${m1.dock[`thumb${i}`]}`]),
     ].filter(Boolean);
     checks.push([`31 M1 (5.10): every motion of Presentation Mode as computed — the tracker's own, docked and presenting alike (${Object.keys(WANT_TRACKER).map((k) => `${k} ${m1.rest[k]}`).join("; ")}); Presentation Mode's at rest (${Object.keys(WANT_PRESENT).map((k) => `${k} ${m1.rest[k]}`).join("; ")}); hovered PROJECTS ${m1.pickHover}, the title row's caret ${m1.caretHover}, a chevron ${m1.chevHover}, the dots ${m1.dotsHover}; the menu ${m1.menu.panel}, its rows ${m1.menu.row} and hovered ${m1.menuRowHover}, the trigger open ${m1.menu.pick}, closing ${m1.closing}; the dock open, its clip ${m1.dock.dockClip}, each switch's track ${m1.dock.track0} and thumb ${m1.dock.thumb0}${m1miss.length ? ` — MISS ${m1miss.join("; ")}` : ""}`, m1miss.length === 0]);
@@ -32128,7 +32128,7 @@ const trackerPresent = await (async () => {
       ...mockProject("ios", 3072, "SPARC Fleet iOS", [["Alpha", todo(5)], ["Beta", todo(4)], ["V1 Release", todo(3)]]),
       node("mo0", null, 4096, "An outline row", "bulletPoint"),
     ];
-    const MOCK_VIEW = { chevrons: {}, folded: ["fleet"], shutStages: [], paneHeight: null, present: { hidden: ["ios"], showMarker: true, autoCollapse: false, markers: {} } };
+    const MOCK_VIEW = { chevrons: {}, folded: ["fleet"], shutStages: [], paneHeight: null, present: { hidden: ["ios"], showMarker: true, autoCollapse: false, showStageNumbers: true, markers: {} } };
     const MOCK_NAMES = { nep: "SPARC Neptune", cs: "SPARC Chemical Sensing", fleet: "SPARC Fleet", ios: "SPARC Fleet iOS" };
     /** The scene as drawn: the trigger's words, each project's row and head (its label, the caret's turn and the name's
      * alpha, the fold's height, the iPad's band), the open chevrons, the markers, the block in the stage, the dots. */
@@ -32615,16 +32615,19 @@ const trackerPresent = await (async () => {
     r4.miss = r4.sizes.filter((s) => {
       // The two areas stop growing at the docked tracker's 22.4 px (2026-12-23): past it only the lanes do.
       const area = Math.min(s.paneEm, 22.4);
-      const em = Math.min(area, s.content / 37.5);
+      // Three options in a row, or, in a narrow window, one above the other (2026-12-23).
+      const col = s.content <= 600;
+      const em = Math.min(area, s.content / (col ? 21 : 54));
       return !(
-        s.open && s.rowIn && s.tg.length === 2 && s.tg.every((t) => t.inClip && t.hit) && near(s.dockEm, em, 0.02) &&
-        near(s.dockH, (44 / 14) * s.dockEm, 0.1) && near(s.closedH, s.dockH, 0.05) && s.pad.every((v) => near(v, (24 / 14) * area, 0.02))
+        s.open && s.rowIn && s.tg.length === 3 && s.tg.every((t) => t.inClip && t.hit) && near(s.dockEm, em, 0.02) &&
+        near(s.dockH, ((col ? 108 : 44) / 14) * s.dockEm, 0.1) && near(s.closedH, s.dockH, 0.05) && s.pad.every((v) => near(v, (24 / 14) * area, 0.02))
       );
     }).map((s) => `${s.kind} ${s.w} @${s.fs}`);
-    const uncapped = r4.sizes.filter((s) => (s.kind === "desk" && (s.w >= 600 || s.w === 1440)) || (s.kind === "pad" && s.w === 1032));
-    const capped = r4.sizes.filter((s) => (s.kind === "desk" && s.w <= 558) || (s.kind === "pad" && s.w <= 800));
+    const uncapped = r4.sizes.filter((s) => s.kind === "desk" || // (a narrow window stacks them, at the full size)
+       (s.kind === "pad" && s.w === 1032));
+    const capped = r4.sizes.filter((s) => s.kind === "pad" && s.w <= 800);
     r4.ok = r4.miss.length === 0 && uncapped.every((s) => near(s.dockEm, Math.min(s.paneEm, 22.4), 0.01)) && capped.every((s) => s.dockEm < Math.min(s.paneEm, 22.4));
-    checks.push([`31 R4 (the review, P5-DOCK-OVERFLOW): the open dock's row and both switches inside its clip and each switch hit at its centre at every size — ${r4.sizes.map((s) => `${s.kind} ${s.w} @${s.fs}: em ${Math.round(s.dockEm * 100) / 100}/${s.paneEm}, clip ${s.clip.join("–")}, row ${s.row.join("–")}, switches ${s.tg.map((t) => `${t.x.join("–")}${t.hit ? "" : " MISSED"}`).join(" ")}`).join("; ")}; the dock's em the tracker's where the row fits (${uncapped.every((s) => s.dockEm === s.paneEm)}) and capped by the bottom area where it does not (${capped.every((s) => s.dockEm < s.paneEm)}); 44 / 14 em tall open as closed${r4.miss.length ? ` — MISS ${JSON.stringify(r4.miss)}` : ""}`, !!r4.ok]);
+    checks.push([`31 R4 (the review, P5-DOCK-OVERFLOW): the open dock's options and their three switches inside its clip and each switch hit at its centre at every size — ${r4.sizes.map((s) => `${s.kind} ${s.w} @${s.fs}: em ${Math.round(s.dockEm * 100) / 100}/${s.paneEm}, clip ${s.clip.join("–")}, row ${s.row.join("–")}, switches ${s.tg.map((t) => `${t.x.join("–")}${t.hit ? "" : " MISSED"}`).join(" ")}`).join("; ")}; the dock's em the tracker's where the row fits (${uncapped.every((s) => s.dockEm === s.paneEm)}) and capped by the bottom area where it does not (${capped.every((s) => s.dockEm < s.paneEm)}); 44 / 14 em tall open as closed${r4.miss.length ? ` — MISS ${JSON.stringify(r4.miss)}` : ""}`, !!r4.ok]);
 
     // ---- R5 (the review, PM-PLAY-PRESSED-HOVER): Play's colour ----------------------------------------------------------
     // The desktop page: presenting, Play under the pointer in its pressed colour with its colour's transition 0s, at rest
@@ -35342,7 +35345,7 @@ const polish2 = await (async () => {
     });
     await tg.waitForTimeout(200);
     Object.assign(K, { moved: await keys39(), movedChips: [await chip39("ts"), await chip39("tm")] });
-    checks.push(["39 B3: a stage's label carries its number, STAGE 1:, STAGE 2:, from 1 in each project — the number on its row's chip — and moving a stage renumbers both at once", same(K.rest, { tp: [["ts", "STAGE 1:"], ["tm", "STAGE 2:"]], tq: [["tr", "STAGE 1:"]] }) && same(K.chips, ["STAGE 1", "STAGE 2"]) && same(K.moved, { tp: [["tm", "STAGE 1:"], ["ts", "STAGE 2:"]], tq: [["tr", "STAGE 1:"]] }) && same(K.movedChips, ["STAGE 2", "STAGE 1"])]);
+    checks.push(["39 B3: a stage's label carries its number, STAGE 1:, STAGE 2:, from 1 in each project — the number on its row's chip — and moving a stage renumbers both at once", same(K.rest, { tp: [["ts", "STAGE 1:"], ["tm", "STAGE 2:"]], tq: [["tr", "STAGE 1:"]] }) && same(K.chips, ["Stage 1", "Stage 2"]) && same(K.moved, { tp: [["tm", "STAGE 1:"], ["ts", "STAGE 2:"]], tq: [["tr", "STAGE 1:"]] }) && same(K.movedChips, ["Stage 2", "Stage 1"])]);
     log.bar = await tg.evaluate(() => {
       const row = document.querySelector(".focus-row"), cs = (el) => getComputedStyle(el), h = (el) => +el.getBoundingClientRect().height.toFixed(2);
       const chip = row.querySelector(".focus-chip-phase"), seg = [...row.querySelectorAll(".focus-stage")], label = seg[0].querySelector(".focus-stage-long"), track = row.querySelector(".focus-stage-track");
@@ -35528,6 +35531,31 @@ const polish2 = await (async () => {
     await wait39(500);
     C6.left = await dock39();
     checks.push(["39 C6: the mouse coming onto the three dots opens the options, with no click and no scrim, a click there leaves them open, their switches work, and leaving closes them; Esc closes them and they stay closed until the mouse has left and come back", same(C6.rest, [false, false]) && same(C6.over, [true, false]) && same(C6.clicked, [true, false]) && same(C6.escaped, [false, false, true]) && same(C6.nudged, [false, false]) && same(C6.again, [true, false]) && C6.auto === true && same(C6.left, [false, false])]);
+    // C7 — SHOW STAGE NUMBERS (his words, trying the build): Presentation Mode's own, on by default, kept by the window.
+    const C7 = (log.numbers = {});
+    const shown39 = () => pm.evaluate(() => [...document.querySelectorAll(".tracker-skey")].map((k) => k.innerText));
+    const sw39 = () => pm.evaluate(() => [...document.querySelectorAll('.pm-dock [role="switch"]')].map((s) => [s.getAttribute("aria-label"), s.getAttribute("aria-checked")]));
+    const flip39 = async () => {
+      await pm.mouse.move(...dots39, { steps: 3 });
+      await wait39(600);
+      await pm.locator('.pm-dock [role="switch"]').nth(2).click();
+      await wait39(150);
+    };
+    C7.on = [await shown39(), await sw39()];
+    await flip39();
+    C7.off = [await shown39(), (await sw39())[2], (await view39()).present.showStageNumbers];
+    await away39();
+    await pm.keyboard.press("Meta+Shift+P");
+    await wait39(700);
+    C7.docked = await shown39();
+    C7.stored = await pm.evaluate(() => JSON.parse(localStorage.getItem("pf.win.main")).tracker.present.showStageNumbers);
+    await pm.keyboard.press("Meta+Shift+P");
+    await wait39(300);
+    C7.again = await shown39();
+    await flip39();
+    C7.back = await shown39();
+    const N3 = ["STAGE 1:", "STAGE 2:", "STAGE 1:"], N0 = ["STAGE:", "STAGE:", "STAGE:"];
+    checks.push(["39 C7: a third switch, SHOW STAGE NUMBERS, on at first: off, Presentation Mode's stages read STAGE: and the docked tracker's keep their numbers; the window remembers it, and on again they are back", same(C7.on[0], N3) && same(C7.on[1], [["Show current marker", "true"], ["Auto-collapse other chevrons", "true"], ["Show stage numbers", "true"]]) && same(C7.off, [N0, ["Show stage numbers", "false"], false]) && same(C7.docked, N3) && C7.stored === false && same(C7.again, N0) && same(C7.back, N3)]);
     ranToEnd = true;
   } catch (err) {
     log.aborted = String(err?.stack ?? err).slice(0, 600);

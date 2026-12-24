@@ -23,6 +23,7 @@ import {
   setPresentHidden,
   setProjectChevrons,
   setShowMarker,
+  setShowStageNumbers,
   setStageShut,
   shutStageKey,
   storedPaneHeight,
@@ -307,14 +308,17 @@ describe("the other parts of the view", () => {
     expect(setPaneHeight(v, null).paneHeight).toBeNull();
   });
 
-  it("Presentation Mode's part: hidden projects, the two switches (marker on, auto-collapse off) and the dragged markers", () => {
-    expect(DEFAULT_TRACKER_VIEW.present).toEqual({ hidden: [], showMarker: true, autoCollapse: false, markers: {} });
+  it("Presentation Mode's part: hidden projects, the three switches (marker on, auto-collapse off, stage numbers on) and the dragged markers", () => {
+    expect(DEFAULT_TRACKER_VIEW.present).toEqual({ hidden: [], showMarker: true, autoCollapse: false, showStageNumbers: true, markers: {} });
     let v = setPresentHidden(DEFAULT_TRACKER_VIEW, "apollo", true);
     expect(v.present.hidden).toEqual(["apollo"]);
     expect(setPresentHidden(v, "apollo", true)).toBe(v);
     v = setAutoCollapse(v, true);
     expect(v.present.autoCollapse).toBe(true);
     expect(setAutoCollapse(v, true)).toBe(v);
+    v = setShowStageNumbers(v, false);
+    expect([v.present.showStageNumbers, v.present.autoCollapse]).toEqual([false, true]);
+    expect(setShowStageNumbers(v, false)).toBe(v);
     v = setMarker(v, "apollo", "a4");
     expect(v.present.markers).toEqual({ apollo: "a4" });
     expect(setMarker(v, "apollo", "a4")).toBe(v);
@@ -447,13 +451,17 @@ describe("sanitizeTrackerView (a persisted copy, untrusted)", () => {
       folded: ["apollo", 1, "apollo", null, "borealis"],
       shutStages: ["sa", {}, "sa", 4, "sb"],
       paneHeight: "tall",
-      present: { hidden: "borealis", showMarker: "yes", autoCollapse: 1, markers: { apollo: "a3", borealis: 4, ceres: null } },
+      present: { hidden: "borealis", showMarker: "yes", autoCollapse: 1, showStageNumbers: "no", markers: { apollo: "a3", borealis: 4, ceres: null } },
     });
     expect(v.chevrons).toEqual({ apollo: { a2: true, b1: false } });
     expect(v.folded).toEqual(["apollo", "borealis"]);
     expect(v.shutStages).toEqual(["sa", "sb"]);
     expect(v.paneHeight).toBeNull();
-    expect(v.present).toEqual({ hidden: [], showMarker: true, autoCollapse: false, markers: { apollo: "a3" } });
+    expect(v.present).toEqual({ hidden: [], showMarker: true, autoCollapse: false, showStageNumbers: true, markers: { apollo: "a3" } });
+  });
+
+  it("a window's copy from before SHOW STAGE NUMBERS (2026-12-23) shows them", () => {
+    expect(sanitizeTrackerView({ present: { hidden: [], showMarker: false, autoCollapse: true, markers: {} } }).present).toEqual({ hidden: [], showMarker: false, autoCollapse: true, showStageNumbers: true, markers: {} });
   });
 
   it("each part falls back alone: a bad part costs only itself; the per-project lists of the build before the Phase 3 review are read no more", () => {
@@ -463,7 +471,7 @@ describe("sanitizeTrackerView (a persisted copy, untrusted)", () => {
     expect(v.paneHeight).toBe(300);
     expect(v.present).toEqual(DEFAULT_TRACKER_VIEW.present);
     const w = sanitizeTrackerView({ present: { showMarker: false } });
-    expect(w.present).toEqual({ hidden: [], showMarker: false, autoCollapse: false, markers: {} });
+    expect(w.present).toEqual({ hidden: [], showMarker: false, autoCollapse: false, showStageNumbers: true, markers: {} });
     // A blob from before a stage could collapse has none collapsed, and a bad list is none.
     expect(v.shutStages).toEqual([]);
     expect(sanitizeTrackerView({ shutStages: "sa", folded: ["apollo"] })).toMatchObject({ shutStages: [], folded: ["apollo"] });

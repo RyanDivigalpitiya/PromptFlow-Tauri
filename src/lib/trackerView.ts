@@ -25,6 +25,9 @@ export interface PresentView {
   readonly showMarker: boolean;
   /** AUTO-COLLAPSE OTHER CHEVRONS (D16): off by default. */
   readonly autoCollapse: boolean;
+  /** SHOW STAGE NUMBERS (Ryan, 2026-12-23): `STAGE 1:` in Presentation Mode, else `STAGE:`; on by default.
+   * The docked tracker always numbers its stages. */
+  readonly showStageNumbers: boolean;
   /** The dragged markers (D15): project id → the phase it was dropped under. A project with no entry
    * has its marker at its default (`markerPhaseOf`). */
   readonly markers: Readonly<Record<string, string>>;
@@ -60,6 +63,7 @@ export const DEFAULT_PRESENT_VIEW: PresentView = Object.freeze({
   hidden: Object.freeze([]) as readonly string[],
   showMarker: true,
   autoCollapse: false,
+  showStageNumbers: true,
   markers: Object.freeze({}) as Readonly<Record<string, string>>,
 });
 
@@ -283,6 +287,11 @@ export function setAutoCollapse(view: TrackerView, on: boolean): TrackerView {
   return view.present.autoCollapse === on ? view : withPresent(view, { ...view.present, autoCollapse: on });
 }
 
+/** SHOW STAGE NUMBERS. */
+export function setShowStageNumbers(view: TrackerView, on: boolean): TrackerView {
+  return view.present.showStageNumbers === on ? view : withPresent(view, { ...view.present, showStageNumbers: on });
+}
+
 /** Store where `projectId`'s marker was dropped (D15), or null to put it back to its default. */
 export function setMarker(view: TrackerView, projectId: string, phaseId: string | null): TrackerView {
   const has = own(view.present.markers, projectId);
@@ -351,6 +360,7 @@ export function sanitizeTrackerView(raw: unknown): TrackerView {
     hidden: idList(p.hidden),
     showMarker: typeof p.showMarker === "boolean" ? p.showMarker : DEFAULT_PRESENT_VIEW.showMarker,
     autoCollapse: typeof p.autoCollapse === "boolean" ? p.autoCollapse : DEFAULT_PRESENT_VIEW.autoCollapse,
+    showStageNumbers: typeof p.showStageNumbers === "boolean" ? p.showStageNumbers : DEFAULT_PRESENT_VIEW.showStageNumbers,
     markers: isRecord(p.markers)
       ? Object.fromEntries(Object.entries(p.markers).filter((e): e is [string, string] => typeof e[1] === "string"))
       : DEFAULT_PRESENT_VIEW.markers,

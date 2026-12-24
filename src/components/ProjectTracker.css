@@ -194,6 +194,11 @@
   color: var(--tracker-key);
 }
 
+/* Presentation Mode's SHOW STAGE NUMBERS off (Ryan, 2026-12-23): `STAGE:`. */
+.tracker-nonumbers .tracker-snum {
+  display: none;
+}
+
 /* Upper-cased by CSS only (D14): the label is the node's own characters — its spaces too (`pre`, as the
    project name's). */
 .tracker-sname {
@@ -1083,12 +1088,12 @@
    grows outwards from where the dots were. The dock is 44 / 14 em tall in both states, so the lanes above never move. */
 .pm-dock {
   /* The dock's em: the tracker's (D17), capped by the window (the in-app menus' M0 rule, as PROJECTS' menu is) so the
-     open row — its two options and their switches, 35.4 to 36.9 of its em, measured in WebKit from 11.8 to 22.4 px
-     (the system font's small sizes run wider), so 37.5 with room — always fits inside the bottom area's content box
+     open row — its three options and their switches, 50.9 to 52.9 of its em, measured in WebKit from 11.8 to 22.4 px
+     (the system font's small sizes run wider), so 54 with room — always fits inside the bottom area's content box
      (`100cqw`, the window less 24 / 14 em a side): in a narrow window or at a large text size it shrinks just enough,
      everything in it with it; the dock's 44 / 14 em height in both states stands in its own em, so opening it still
-     moves nothing (the Phase 5 review). */
-  font-size: min(1em, calc(100cqw / 37.5));
+     moves nothing (the Phase 5 review). Where three in a row would be too small to read, they stack (below). */
+  font-size: min(1em, calc(100cqw / 54));
   position: relative;
   z-index: 5;
   display: flex;
@@ -1182,7 +1187,7 @@
   transition-delay: 0s;
 }
 
-/* The row's content: the two options 40 / 14 em apart, 12 / 14 em in on all four sides (so 12 + 20 + 12 = the dock's
+/* The row's content: the three options 40 / 14 em apart, 12 / 14 em in on all four sides (so 12 + 20 + 12 = the dock's
    44). */
 .pm-rowpad {
   flex: none;
@@ -1190,6 +1195,27 @@
   align-items: center;
   gap: calc(40em / 14);
   padding: calc(12em / 14);
+}
+
+/* A window narrower than about 650 px (the Mac's go down to 480; an iPad's pane needs 700): the options stand one
+   above the other, 12 / 14 em apart, their switches in a column — the widest is 18.4 em, 20.1 with the padding, so 21
+   — and the dock is as tall as the three of them (12 + 3 × 20 + 2 × 12 + 12) whether it is open or not, so opening it
+   still moves nothing. */
+@container (max-width: 600px) {
+  .pm-dock {
+    font-size: min(1em, calc(100cqw / 21));
+    height: calc(108em / 14);
+  }
+
+  .pm-rowpad {
+    flex-direction: column;
+    align-items: stretch;
+    gap: calc(12em / 14);
+  }
+
+  .pm-rowpad > .pm-opt {
+    justify-content: space-between;
+  }
 }
 
 /* A finger has no hover: after a tap opened the row, a tap anywhere outside closes it — on this layer, fixed over the

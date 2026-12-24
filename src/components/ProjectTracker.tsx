@@ -310,6 +310,7 @@ export const ProjectTracker = memo(function ProjectTracker() {
           (readOnly ? " tracker-readonly" : "") +
           (present ? " tracker-present" : "") +
           (present && view.present.showMarker ? " tracker-markers" : "") +
+          (present && !view.present.showStageNumbers ? " tracker-nonumbers" : "") +
           (drag !== null ? " tracker-grabbing" : "")
         }
         aria-label="Project Tracker"
@@ -353,7 +354,7 @@ export const ProjectTracker = memo(function ProjectTracker() {
         </div>
         {present ? (
           <div className="pm-bottom">
-            <OptionsDock showMarker={view.present.showMarker} autoCollapse={view.present.autoCollapse} />
+            <OptionsDock showMarker={view.present.showMarker} autoCollapse={view.present.autoCollapse} showStageNumbers={view.present.showStageNumbers} />
           </div>
         ) : null}
       </section>
@@ -696,9 +697,14 @@ const sameStage = (a: TrackerStageProps, b: TrackerStageProps): boolean =>
   a.shut === b.shut &&
   a.stage.phases.every((ph) => a.expanded.has(ph.id) === b.expanded.has(ph.id) && (a.marker === ph.id) === (b.marker === ph.id));
 
-/** A stage's key: its number in its project, the one its row's chip shows (D4; Ryan, 2026-12-23 — it was `STAGE:`).
- * One string, so the label is one text node. */
-const stageKey = (n: number): string => `STAGE ${n}:`;
+/** A stage's key: `STAGE 1:`, its number in its project, the one its row's chip shows (D4; Ryan, 2026-12-23 — it was
+ * `STAGE:`). The number is a box of its own, which Presentation Mode's SHOW STAGE NUMBERS hides by the pane's class
+ * (`.tracker-nonumbers`), so the switch re-renders no stage. */
+const stageKey = (n: number) => (
+  <>
+    STAGE<span className="tracker-snum">{` ${n}`}</span>:
+  </>
+);
 
 /** A stage: its head (`STAGE 1:`, its name upper-cased by CSS, a rule that stops short of the last
  * chevron's point) over its row of chevrons. On the desktop the head carries the stage's minus and the
