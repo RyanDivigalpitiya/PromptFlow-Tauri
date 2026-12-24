@@ -23362,7 +23362,8 @@ const trackerPane = await (async () => {
     const ACCENT = [59, 130, 246, 1]; // styles.css --accent
     const HAIR = [255, 255, 255, 0.08]; // pt.css --hair: the iPad's line
     const LINE = [255, 255, 255, 0.2]; // the desktop's, solid (Ryan, 2026-12-23)
-    const GRIP = [255, 255, 255, 0.36]; // pt.css .pf-splitgrip
+    const GRIP = [108, 108, 109, 1]; // solid (Ryan, 2026-12-23; pt.css's .pf-splitgrip was white at 0.36, the line showing through)
+    const LIT = [200, 200, 202, 1]; // …and under the mouse
     const CLEAR = [0, 0, 0, 0];
     /** The divider's boxes, computed styles and state. */
     const splitOf = (pg) =>
@@ -23529,10 +23530,10 @@ const trackerPane = await (async () => {
       await parkLow(sp);
     }
     log.d2 = d2;
-    const ranFade = (r) => same(r, [["::after", "opacity", 180], ["::before", "opacity", 180]]);
+    const ranFade = (r) => same(r, [["::after", "opacity", 180], ["::before", "opacity", 180], ["tracker-splitgrip", "background-color", 180]]);
     const FADES = /^linear-gradient\((to right, )?(90deg, )?rgba\(0, 0, 0, 0\)( 0%)?, rgba\(255, 255, 255, 0\.2\)( 50%)?, rgba\(0, 0, 0, 0\)( 100%)?\)$/;
     const d2faded = (g) => g.fade?.op === "1" && FADES.test(g.fade.bg.replaceAll("transparent", "rgba(0, 0, 0, 0)")) && rgbaOf(g.line)?.[3] === 0 && g.gripOp === "1" && sameRgba(g.gripBg, GRIP);
-    checks.push([`29 D2 (2026-12-23): on the desktop the divider shows at rest — the grip ${d2.rest.gripBg} at ${d2.rest.gripOp}, its line fading out to both sides (${d2.rest.fade?.bg} at ${d2.rest.fade?.op}; the solid one ${d2.rest.line}) — a pointer 3 px above the band changes nothing (${d2.above.fade?.op}, ${d2.above.line}); in the band the two crossfade over 180 ms (${JSON.stringify(d2.inRun)}) to the solid ${d2.hover.line} (hovered: ${d2.hover.hovered}), and back the same way when it leaves (${JSON.stringify(d2.outRun)}): ${d2.after.fade?.op} / ${d2.after.line}`, d2faded(d2.rest) && same(d2.rest.lineT, ["opacity", "0.18s", "ease"]) && same(d2.rest.fade.t, ["opacity", "0.18s", "ease"]) && d2faded(d2.above) && ranFade(d2.inRun) && sameRgba(d2.hover.line, LINE) && d2.hover.fade.op === "0" && d2.hover.gripOp === "1" && d2.hover.hovered && ranFade(d2.outRun) && d2faded(d2.after)]);
+    checks.push([`29 D2 (2026-12-23): on the desktop the divider shows at rest — the grip ${d2.rest.gripBg} at ${d2.rest.gripOp}, its line fading out to both sides (${d2.rest.fade?.bg} at ${d2.rest.fade?.op}; the solid one ${d2.rest.line}) — a pointer 3 px above the band changes nothing (${d2.above.fade?.op}, ${d2.above.line}); in the band the two crossfade over 180 ms and the grip brightens to ${d2.hover.gripBg} (${JSON.stringify(d2.inRun)}) to the solid ${d2.hover.line} (hovered: ${d2.hover.hovered}), and back the same way when it leaves (${JSON.stringify(d2.outRun)}): ${d2.after.fade?.op} / ${d2.after.line}`, d2faded(d2.rest) && same(d2.rest.lineT, ["opacity", "0.18s", "ease"]) && same(d2.rest.fade.t, ["opacity", "0.18s", "ease"]) && d2faded(d2.above) && ranFade(d2.inRun) && sameRgba(d2.hover.line, LINE) && d2.hover.fade.op === "0" && d2.hover.gripOp === "1" && sameRgba(d2.hover.gripBg, LIT) && d2.hover.hovered && ranFade(d2.outRun) && d2faded(d2.after)]);
 
     // D3: a mouse's drag — the pane's height follows the pointer 1:1 from the height drawn at the press; while
     // it runs `.app-body.tracker-resizing` shows the line and the grip, the grip in the accent, even with the
@@ -23569,6 +23570,7 @@ const trackerPane = await (async () => {
       d3.wantRow = await rowSizeOf(sp, d3.start + 100);
       await sp.waitForTimeout(400);
       d3.stored = await storedOf(sp);
+      d3.settled = (await splitOf(sp)).gripBg;
       d3.caret1 = await caretOf(sp);
       d3.calls = await callsFrom(sp, d3.calls0);
       await parkLow(sp);
@@ -23577,10 +23579,10 @@ const trackerPane = await (async () => {
     const d3ok =
       near(d3.start, 338) && d3.steps.every((s) => near(s.h, d3.start + s.dy, 0.51)) && d3.during.resizing && sameRgba(d3.during.gripBg, ACCENT) && d3.during.gripOp === "1" && sameRgba(d3.during.line, LINE) && d3.during.rowCursor === "row-resize" &&
       near(d3.far.h, 640) && !d3.far.hovered && d3.far.resizing && d3.far.gripOp === "1" && sameRgba(d3.far.line, LINE) && near(d3.back, d3.start + 100, 0.51) &&
-      !d3.after.resizing && d3.after.view === d3.start + 100 && near(d3.after.h, d3.start + 100) && d3.after.row === d3.wantRow && sameRgba(d3.after.gripBg, GRIP) && d3.after.rowCursor !== "row-resize" &&
+      !d3.after.resizing && d3.after.view === d3.start + 100 && near(d3.after.h, d3.start + 100) && d3.after.row === d3.wantRow && sameRgba(d3.settled, LIT) && /* the mouse still on it */ d3.after.rowCursor !== "row-resize" &&
       d3.stored.own?.paneHeight === d3.start + 100 && d3.stored.seed?.paneHeight === d3.start + 100 &&
       d3.caret0.row === "lr2" && d3.caret1.row === "lr2" && d3.caret1.same && d3.caret1.caret === d3.caret0.caret && d3.calls.length === 0;
-    checks.push([`29 D3 (3.4, D12): a mouse drag from ${d3.start} px follows the pointer 1:1 (${d3.steps.map((s) => `${s.dy > 0 ? "+" : ""}${s.dy} → ${s.h}`).join(", ")}); while it runs .app-body is tracker-resizing, the grip ${d3.during.gripBg} at ${d3.during.gripOp} and the line ${d3.during.line}, the outline's text under a row-resize cursor (${d3.during.rowCursor}), and 450 px down — the pane clamped at ${d3.far.h}, the pointer off the band (hovered ${d3.far.hovered}) — both still shown; back at +100 (${d3.back}) the release commits ${d3.after.view} to the view, drawn ${d3.after.h} px as "${d3.after.row}", persisted to the window and the seed (${d3.stored.own?.paneHeight} / ${d3.stored.seed?.paneHeight}); the grip back to ${d3.after.gripBg}, the cursor ${d3.after.rowCursor}; the edited row ${d3.caret1.row} kept its editor (${d3.caret1.same}) and its caret (${d3.caret0.caret} → ${d3.caret1.caret}); sent: ${JSON.stringify(d3.calls)}`, d3ok]);
+    checks.push([`29 D3 (3.4, D12): a mouse drag from ${d3.start} px follows the pointer 1:1 (${d3.steps.map((s) => `${s.dy > 0 ? "+" : ""}${s.dy} → ${s.h}`).join(", ")}); while it runs .app-body is tracker-resizing, the grip ${d3.during.gripBg} at ${d3.during.gripOp} and the line ${d3.during.line}, the outline's text under a row-resize cursor (${d3.during.rowCursor}), and 450 px down — the pane clamped at ${d3.far.h}, the pointer off the band (hovered ${d3.far.hovered}) — both still shown; back at +100 (${d3.back}) the release commits ${d3.after.view} to the view, drawn ${d3.after.h} px as "${d3.after.row}", persisted to the window and the seed (${d3.stored.own?.paneHeight} / ${d3.stored.seed?.paneHeight}); the grip back to ${d3.settled}, under the mouse, the cursor ${d3.after.rowCursor}; the edited row ${d3.caret1.row} kept its editor (${d3.caret1.same}) and its caret (${d3.caret0.caret} → ${d3.caret1.caret}); sent: ${JSON.stringify(d3.calls)}`, d3ok]);
     await sp.evaluate(async (WS) => (await window.__PF_APP_IMPORT(WS)).useWindowState.getState().clearFocus(), WS);
     await sp.evaluate(() => document.activeElement?.blur?.());
     await settle(sp);
@@ -25454,7 +25456,7 @@ const trackerPane = await (async () => {
       await mp.waitForTimeout(250);
       const splitMiss = (r, enter) => {
         const m = [];
-        if (!same(r.runs.map((x) => x.join(" ")).sort(), ["opacity 180 0 ease", "opacity 180 0 ease"])) m.push(`${enter ? "in" : "out"}: ran ${JSON.stringify(r.runs)}`);
+        if (!same(r.runs.map((x) => x.join(" ")).sort(), ["background-color 180 0 ease", "opacity 180 0 ease", "opacity 180 0 ease"])) m.push(`${enter ? "in" : "out"}: ran ${JSON.stringify(r.runs)}`);
         r.samples.forEach((x, i) => {
           const p = enter ? EASE_CURVE(FS[i]) : 1 - EASE_CURVE(FS[i]);
           if (!near(x.op, p, 0.01) || !near(x.fade, 1 - p, 0.01)) m.push(`${enter ? "in" : "out"} at ${FS[i]}: solid ${r2(x.op)} fading ${r2(x.fade)} want ${r2(p)} / ${r2(1 - p)}`);

@@ -807,12 +807,21 @@
   width: calc(36em / 14);
   height: calc(5em / 14);
   border-radius: calc(3em / 14);
-  background: rgba(255, 255, 255, 0.36);
+  background: #6c6c6d;
+  transition: background-color 180ms ease;
+}
+
+/* The grip is a solid colour (Ryan, 2026-12-23: at pt.css's 36 % white the line showed through it), and brightens
+   under the mouse on the line's own clock. Not under a finger, whose :hover sticks. The `:where` adds no weight, so
+   the drag's accent below still wins. */
+:where(:root:not([data-finger])) .tracker-splithit:hover .tracker-splitgrip {
+  background: #c8c8ca;
 }
 
 /* While a drag is on, the grip turns the app's accent, at once. */
 .app-body.tracker-resizing .tracker-splitgrip {
   background: var(--accent);
+  transition: none;
 }
 
 /* A mouse's drag is never captured (CLAUDE.md ▸ Pointer gestures, rule 4), so the pointer can leave the
