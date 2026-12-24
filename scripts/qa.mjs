@@ -23092,7 +23092,7 @@ const trackerPane = await (async () => {
       same(k5.view, k4.view) && k5.state.open && edits(k5, "nps0p0") &&
       same(k6.view.chevrons, { np: { nps1p0: true, nps0p3: false, nps0p0: false } }) && !k6.state.open &&
       same(k7.view, k6.view) && !k7.state.shut && edits(k7, "cs") && same(k8.view, k6.view) && !k8.state.shut && edits(k8, "css0") &&
-      same(k9.view.folded, ["cs"]) && k9.state.shut && k9.state.fold === 0 && k9.state.inert && k9.state.label === "Expand SPARC Chemical Sensing" && k9.state.expanded === "false" && /matrix\(0, -1, 1, 0/.test(k9.state.rotate) && sameRgba(k9.state.nameColor, [255, 255, 255, 0.45]) &&
+      same(k9.view.folded, ["cs"]) && k9.state.shut && k9.state.fold === 0 && k9.state.inert && k9.state.label === "Expand SPARC Chemical Sensing" && k9.state.expanded === "false" && /matrix\(0, -1, 1, 0/.test(k9.state.rotate) && sameRgba(k9.state.nameColor, [255, 255, 255, 0.86]) /* the pointer is on the row: undimmed (2026-12-23, section 39 C4) */ &&
       same(k10.view.folded, []) && !k10.state.shut && k10.state.fold > 100 && !k10.state.inert && k10.state.label === "Collapse SPARC Chemical Sensing" && k10.state.expanded === "true" && k10.state.rotate === "none" &&
       t5.steps.filter((s) => !s.label).every((s) => s.editing === null && s.editor.row === "np" && s.editor.same && s.editor.caret === t5.editor.caret) &&
       t5.calls.length === 0;
@@ -25082,6 +25082,8 @@ const trackerPane = await (async () => {
         }
         await pg.locator(CARET_SEL).click();
         await pg.waitForTimeout(450);
+        await parkTop(pg); // off the row, where it is dimmed (under the pointer it is not: section 39 C4)
+        await pg.waitForTimeout(300);
         out.shutName = await read(pg, NAME_SEL, "color");
         await pg.locator(CARET_SEL).click();
         await pg.waitForTimeout(450);
@@ -32608,15 +32610,17 @@ const trackerPresent = await (async () => {
     }
     log.r4 = r4.sizes.map((s) => ({ kind: s.kind, w: s.w, fs: s.fs, paneEm: s.paneEm, dockEm: s.dockEm, content: s.content, clip: s.clip, row: s.row, tg: s.tg, h: [s.closedH, s.dockH] }));
     r4.miss = r4.sizes.filter((s) => {
-      const em = Math.min(s.paneEm, s.content / 37.5);
+      // The two areas stop growing at the docked tracker's 22.4 px (2026-12-23): past it only the lanes do.
+      const area = Math.min(s.paneEm, 22.4);
+      const em = Math.min(area, s.content / 37.5);
       return !(
         s.open && s.rowIn && s.tg.length === 2 && s.tg.every((t) => t.inClip && t.hit) && near(s.dockEm, em, 0.02) &&
-        near(s.dockH, (44 / 14) * s.dockEm, 0.1) && near(s.closedH, s.dockH, 0.05) && s.pad.every((v) => near(v, (24 / 14) * s.paneEm, 0.02))
+        near(s.dockH, (44 / 14) * s.dockEm, 0.1) && near(s.closedH, s.dockH, 0.05) && s.pad.every((v) => near(v, (24 / 14) * area, 0.02))
       );
     }).map((s) => `${s.kind} ${s.w} @${s.fs}`);
     const uncapped = r4.sizes.filter((s) => (s.kind === "desk" && (s.w >= 600 || s.w === 1440)) || (s.kind === "pad" && s.w === 1032));
     const capped = r4.sizes.filter((s) => (s.kind === "desk" && s.w <= 558) || (s.kind === "pad" && s.w <= 800));
-    r4.ok = r4.miss.length === 0 && uncapped.every((s) => s.dockEm === s.paneEm) && capped.every((s) => s.dockEm < s.paneEm);
+    r4.ok = r4.miss.length === 0 && uncapped.every((s) => near(s.dockEm, Math.min(s.paneEm, 22.4), 0.01)) && capped.every((s) => s.dockEm < Math.min(s.paneEm, 22.4));
     checks.push([`31 R4 (the review, P5-DOCK-OVERFLOW): the open dock's row and both switches inside its clip and each switch hit at its centre at every size — ${r4.sizes.map((s) => `${s.kind} ${s.w} @${s.fs}: em ${Math.round(s.dockEm * 100) / 100}/${s.paneEm}, clip ${s.clip.join("–")}, row ${s.row.join("–")}, switches ${s.tg.map((t) => `${t.x.join("–")}${t.hit ? "" : " MISSED"}`).join(" ")}`).join("; ")}; the dock's em the tracker's where the row fits (${uncapped.every((s) => s.dockEm === s.paneEm)}) and capped by the bottom area where it does not (${capped.every((s) => s.dockEm < s.paneEm)}); 44 / 14 em tall open as closed${r4.miss.length ? ` — MISS ${JSON.stringify(r4.miss)}` : ""}`, !!r4.ok]);
 
     // ---- R5 (the review, PM-PLAY-PRESSED-HOVER): Play's colour ----------------------------------------------------------

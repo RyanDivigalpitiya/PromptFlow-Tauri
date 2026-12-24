@@ -567,7 +567,7 @@ const TrackerProject = memo(function TrackerProject({
   const last = project.stages.length - 1;
   return (
     <div className={"tracker-project" + (folded ? " tracker-shut" : "")} data-project-id={project.id}>
-      <ProjectHead project={project} folded={folded} />
+      <ProjectHead id={project.id} folded={folded} />
       <div className="tracker-fold">
         <div className="tracker-foldclip" inert={folded}>
           {/* With every stage collapsed there are no chevrons to stand level with: the lane is one line tall. */}
@@ -612,8 +612,7 @@ const flipFold = (id: string) => editView((v) => setFolded(v, id, !isFolded(v, i
  * (`collapseProject`), and there is no expand all. Its click is its own, never the row's. A button inside a `button`
  * is none to assistive tech, so there the row has no role and the caret, whose click the row takes, is the control.
  */
-const ProjectHead = memo(function ProjectHead({ project, folded }: { project: TrackedProject; folded: boolean }) {
-  const id = project.id;
+const ProjectHead = memo(function ProjectHead({ id, folded }: { id: string; folded: boolean }) {
   const name = useLabel(id);
   const control = useSyncExternalStore(subscribeLabelsReadOnly, labelsReadOnly);
   const collapses = control && caps.trackerStageCollapse;
@@ -664,7 +663,9 @@ const ProjectHead = memo(function ProjectHead({ project, folded }: { project: Tr
             aria-label={`Collapse every stage and phase of ${name}`}
             onClick={(e) => {
               e.stopPropagation();
-              editView((v) => collapseProject(v, project));
+              // Its lane as it is at the click: the row takes the id alone, so a change in the lane never re-renders it.
+              const project = currentTracker().projects.find((p) => p.id === id);
+              if (project) editView((v) => collapseProject(v, project));
             }}
           >
             <IconSizingCollapse />
